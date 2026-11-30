@@ -1,0 +1,19 @@
+@startuml
+title Диаграмма 3. Проверка и оптимизация расписания доставки
+actor Пользователь
+participant "Диспетчер доставки" as Dispatcher
+participant "Агент оптимизации" as Optimizer
+participant "Агенты заказов" as Orders
+participant "Компонент сохранения" as Output
+Dispatcher -> Dispatcher: Проверить жёсткие ограничения
+Dispatcher -> Optimizer: Передать допустимый план
+loop Пока есть улучшения
+    Optimizer -> Orders: Предложить перепланирование
+    Orders --> Optimizer: Новый вариант или отказ
+    Optimizer -> Optimizer: Оценить целевую функцию
+end
+Optimizer --> Dispatcher: Итоговый план
+Dispatcher -> Output: Сохранить отчёт
+Output --> Dispatcher: Результат экспорта
+Dispatcher --> User: Предоставить план
+@enduml

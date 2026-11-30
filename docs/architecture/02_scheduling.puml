@@ -1,0 +1,17 @@
+@startuml
+title Диаграмма 2. Формирование расписания доставки
+participant "Диспетчер доставки" as Dispatcher
+participant "Агенты заказов" as Orders
+participant "Агенты автомобилей" as Vehicles
+participant "Агенты временных окон" as Windows
+participant "Агенты магазинов" as Stores
+Dispatcher -> Orders: Запустить донастройку
+Orders -> Vehicles: Найти подходящий автомобиль
+Vehicles --> Orders: Варианты транспорта
+Orders -> Windows: Найти временное окно
+Windows --> Orders: Доступные окна
+Orders -> Stores: Проверить ограничения магазина
+Stores --> Orders: Ограничения и интервалы
+Orders --> Dispatcher: Передать параметры заказа
+Dispatcher -> Dispatcher: Собрать черновой план
+@enduml

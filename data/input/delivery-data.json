@@ -1,0 +1,36 @@
+{
+  "stores": [
+    {
+      "id": "S001",
+      "name": "Магазин №1",
+      "address": "Центральная улица, 10",
+      "latitude": 55.751244,
+      "longitude": 37.618423
+    }
+  ],
+  "orders": [
+    {
+      "id": "O001",
+      "productId": "P001",
+      "quantity": 15,
+      "storeId": "S001",
+      "priority": 1
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "V001",
+      "capacity": 100,
+      "costPerKm": 25.5,
+      "available": true
+    }
+  ],
+  "timeWindows": [
+    {
+      "id": "TW001",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    }
+  ]
+}

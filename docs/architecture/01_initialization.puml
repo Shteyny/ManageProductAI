@@ -1,0 +1,17 @@
+@startuml
+title Диаграмма 1. Инициализация системы доставки
+actor Пользователь
+participant "Диспетчер доставки" as Dispatcher
+participant "JADE: AMS и DF" as JADE
+participant "Агенты магазинов" as Stores
+participant "Агенты заказов" as Orders
+participant "Агенты автомобилей" as Vehicles
+participant "Агенты временных окон" as Windows
+User -> Dispatcher: Загрузить файл данных
+Dispatcher -> Dispatcher: Проверить и разобрать данные
+Dispatcher -> JADE: Инициировать регистрацию агентов
+Dispatcher -> Stores: Создать агентов магазинов
+Dispatcher -> Orders: Создать агентов заказов
+Dispatcher -> Vehicles: Создать агентов автомобилей
+Dispatcher -> Windows: Создать агентов временных окон
+@enduml
