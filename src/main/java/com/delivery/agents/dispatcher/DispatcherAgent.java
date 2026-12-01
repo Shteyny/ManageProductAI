@@ -5,6 +5,10 @@ import com.delivery.agents.base.AbstractDeliveryAgent;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.communication.AgentReadinessBehaviour;
 import com.delivery.dto.AgentRegistrationData;
+import com.delivery.dto.InitializationData;
+import com.delivery.dto.validation.ReplanningRequest;
+import com.delivery.dto.validation.ValidationReport;
+import com.delivery.services.validation.ConstraintValidationService;
 import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.dto.scheduling.PlanningOptions;
 import com.delivery.services.scheduling.SchedulingService;
@@ -29,10 +33,14 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     private volatile DeliveryPlan draftPlan;
     private volatile String schedulingError;
     private SchedulingService schedulingService;
+    private InitializationData sourceData;
+    private PlanningOptions planningOptions;
+    private volatile ReplanningRequest replanningRequest;
 
     @Override
     protected void onStart() throws Exception {
 
+        planningOptions = PlanningOptions.defaults();
         // 1. Регистрируем диспетчера в JADE DF.
         registerInDirectory(AgentType.DISPATCHER);
 
@@ -63,15 +71,33 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         readyForPlanning = true;
         System.out.println("[Dispatcher] Все агенты готовы. Разрешено формирование расписания.");
         schedulingService = new SchedulingService(this, agentRegistry);
-        schedulingService.createDraftPlan(PlanningOptions.defaults(), this::onDraftPlanReady, this::onSchedulingFailed);
+        schedulingService.createDraftPlan(planningOptions, this::onDraftPlanReady, this::onSchedulingFailed);
     }
 
     protected List<AgentRegistrationData> initializeAgents() throws Exception {
-        return new InitializationService(getContainerController()).initialize();
+        InitializationService initialization = new InitializationService(getContainerController());
+        List<AgentRegistrationData> registrations = initialization.initialize();
+        rememberInitializationData(initialization.getInitializationData());
+        return registrations;
+    }
+
+    /** Отдельная копия исходных данных не меняется вместе с моделями агентов. */
+    protected final void rememberInitializationData(InitializationData data) {
+        sourceData = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(data, InitializationData.class);
     }
 
     protected void onDraftPlanReady(DeliveryPlan plan) {
+        ValidationReport report = new ConstraintValidationService().validate(plan, sourceData, planningOptions);
+        plan.setValidationReport(report);
+        if (!report.isValid()) {
+            plan.setStatus("REQUIRES_REPLANNING");
+            draftPlan = plan;
+            onPlanRejected(plan, report);
+            return;
+        }
+        replanningRequest = null;
         draftPlan = plan;
+        System.out.println("[Validation] Жёсткие ограничения плана проверены: нарушений нет.");
         System.out.println("[Dispatcher] Черновой план сформирован: " + plan.getStatus()
                 + ", маршрутов: " + plan.getRoutes().size() + ", заказов: " + plan.getResults().size());
         for (var result : plan.getResults()) {
@@ -86,6 +112,17 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             }
         }
     }
+
+    protected void onPlanRejected(DeliveryPlan plan, ValidationReport report) {
+        replanningRequest = new ReplanningRequest(plan.getId(), report);
+        System.err.println("[Validation] План возвращён на переразмещение: " + report.violations().size() + " нарушений.");
+        for (var violation : report.violations()) {
+            System.err.println("[Validation] " + violation.code() + " | заказ: " + violation.orderId()
+                    + " | ресурс: " + violation.resourceId() + " | " + violation.message());
+        }
+    }
+
+    public ReplanningRequest getReplanningRequest() { return replanningRequest; }
 
     protected void onSchedulingFailed(String reason) {
         schedulingError = reason;

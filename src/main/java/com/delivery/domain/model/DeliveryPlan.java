@@ -1,16 +1,20 @@
 package com.delivery.domain.model;
 
 import com.delivery.dto.scheduling.OrderPlanningResult;
+import com.delivery.dto.validation.ValidationReport;
 import java.util.List;
 
 /** Черновой план с маршрутами и результатом обработки каждого заказа. */
 public class DeliveryPlan {
     private String id;
     private String status;
+    private ValidationReport validationReport;
     private List<Route> routes = List.of();
     private List<OrderPlanningResult> results = List.of();
 
     public DeliveryPlan() {}
+    public ValidationReport getValidationReport() { return validationReport; }
+    public void setValidationReport(ValidationReport validationReport) { this.validationReport = validationReport; }
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getStatus() { return status; }

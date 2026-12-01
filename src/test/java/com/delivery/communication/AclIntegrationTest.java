@@ -307,6 +307,7 @@ class AclIntegrationTest {
         start(unique(), JsonPlanningDispatcher.class, completed);
         DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
         assertEquals("DRAFT", plan.getStatus());
+        assertTrue(plan.getValidationReport().isValid());
         assertEquals("O001", plan.getResults().get(0).orderId());
         assertEquals("V001", plan.getRoutes().get(0).getVehicleId());
         assertEquals(540, plan.getResults().get(0).assignment().startMinute());
@@ -318,6 +319,27 @@ class AclIntegrationTest {
         protected void onDraftPlanReady(DeliveryPlan plan) {
             super.onDraftPlanReady(plan);
             ((CompletableFuture<DeliveryPlan>) getArguments()[0]).complete(plan);
+        }
+    }
+
+    @Test
+    void dispatcherReturnsInvalidPlanForReplanningWithStructuredReasons() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        agents.addAll(List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), TamperingDispatcher.class, data, completed);
+        DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+        assertEquals("REQUIRES_REPLANNING", plan.getStatus());
+        assertFalse(plan.getValidationReport().isValid());
+        assertTrue(plan.getValidationReport().violations().stream().anyMatch(v ->
+                v.code() == com.delivery.dto.validation.ConstraintCode.MISSING_ROUTE_STOP));
+    }
+
+    public static class TamperingDispatcher extends PlanningDispatcher {
+        @Override protected void onDraftPlanReady(DeliveryPlan plan) {
+            plan.setRoutes(List.of()); // Подмена готового расписания до независимой проверки.
+            super.onDraftPlanReady(plan);
+            if (getReplanningRequest() == null) throw new AssertionError("Нет запроса переразмещения");
         }
     }
 
@@ -349,12 +371,17 @@ class AclIntegrationTest {
         agents.add("optimizer-main");
         CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
         start(unique(), PlanningDispatcher.class, data, completed);
-        return completed.get(20, TimeUnit.SECONDS);
+        DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+        assertNotNull(plan.getValidationReport());
+        assertTrue(plan.getValidationReport().isValid(), plan.getValidationReport().toString());
+        return plan;
     }
 
     public static class PlanningDispatcher extends DispatcherAgent {
         @Override protected List<AgentRegistrationData> initializeAgents() throws Exception {
-            return new AgentFactory().createAgents(getContainerController(), (InitializationData) getArguments()[0]);
+            InitializationData data = (InitializationData) getArguments()[0];
+            rememberInitializationData(data);
+            return new AgentFactory().createAgents(getContainerController(), data);
         }
         @Override @SuppressWarnings("unchecked")
         protected void onDraftPlanReady(DeliveryPlan plan) {

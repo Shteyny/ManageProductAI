@@ -26,6 +26,7 @@ public class InitializationService {
     private final ContainerController container;
     private final AgentFactory agentFactory;
     private final FileStorage fileStorage;
+    private InitializationData initializationData;
 
     public InitializationService(ContainerController container) {
         if (container == null) {
@@ -102,6 +103,8 @@ public class InitializationService {
                         + ", timeWindows=" + timeWindowCount
         );
 
+        initializationData = data;
+
         // 4. Создаём агентов.
         List<AgentRegistrationData> registrations =
                 agentFactory.createAgents(container, data);
@@ -117,4 +120,6 @@ public class InitializationService {
 
         return registrations;
     }
+
+    public InitializationData getInitializationData() { return initializationData; }
 }
