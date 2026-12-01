@@ -2,6 +2,13 @@
 package com.delivery.agents.base;
 
 import com.delivery.domain.enums.AgentType;
+import com.delivery.communication.AgentReadiness;
+import com.delivery.communication.MessageFactory;
+import com.delivery.communication.MessageTypes;
+import com.delivery.communication.ProtocolError;
+import jade.core.behaviours.CyclicBehaviour;
+import jade.lang.acl.ACLMessage;
+import jade.lang.acl.MessageTemplate;
 import com.delivery.infrastructure.jade.AgentDirectoryService;
 import jade.core.AID;
 import jade.core.Agent;
@@ -21,6 +28,8 @@ public abstract class AbstractDeliveryAgent extends Agent {
             new AgentDirectoryService();
 
     private boolean registeredInDirectory = false;
+    private AgentType registeredType;
+    private final MessageFactory messages = new MessageFactory();
 
     @Override
     protected void setup() {
@@ -28,6 +37,7 @@ public abstract class AbstractDeliveryAgent extends Agent {
 
         try {
             onStart();
+            installProtocolHandler();
 
             System.out.println(
                     "[JADE] Agent initialized: " + getLocalName()
@@ -75,11 +85,55 @@ public abstract class AbstractDeliveryAgent extends Agent {
             throws FIPAException {
         directoryService.register(this, type);
         registeredInDirectory = true;
+        registeredType = type;
     }
 
     protected final List<AID> findAgents(AgentType type)
             throws FIPAException {
         return directoryService.search(this, type);
+    }
+
+    private void installProtocolHandler() {
+        addBehaviour(new CyclicBehaviour(this) {
+            private final MessageTemplate template = MessageTemplate.and(
+                    MessageTemplate.MatchProtocol(MessageTypes.PROTOCOL),
+                    MessageTemplate.MatchPerformative(ACLMessage.REQUEST));
+
+            @Override
+            public void action() {
+                ACLMessage request = receive(template);
+                if (request == null) {
+                    block();
+                    return;
+                }
+                if (request.getSender() == null) {
+                    return;
+                }
+                try {
+                    if (request.getConversationId() == null || request.getConversationId().isBlank()
+                            || request.getReplyWith() == null || request.getReplyWith().isBlank()) {
+                        throw new IllegalArgumentException("Отсутствуют идентификаторы диалога/запроса.");
+                    }
+                    messages.readContent(request, com.fasterxml.jackson.databind.JsonNode.class);
+                    if (!MessageTypes.READY_REQUEST.equals(request.getOntology())
+                            && !MessageTypes.PING.equals(request.getOntology())) {
+                        throw new IllegalArgumentException("Неизвестный тип запроса: " + request.getOntology());
+                    }
+                    if (!registeredInDirectory) {
+                        send(messages.createReply(request, ACLMessage.REFUSE, MessageTypes.ERROR,
+                                new ProtocolError("Агент не зарегистрирован в DF.")));
+                        return;
+                    }
+                    String type = MessageTypes.READY_REQUEST.equals(request.getOntology())
+                            ? MessageTypes.AGENT_READY : MessageTypes.PONG;
+                    send(messages.createReply(request, ACLMessage.INFORM, type,
+                            new AgentReadiness(registeredType, registeredType.getServiceType())));
+                } catch (IllegalArgumentException exception) {
+                    send(messages.createReply(request, ACLMessage.NOT_UNDERSTOOD, MessageTypes.ERROR,
+                            new ProtocolError(exception.getMessage())));
+                }
+            }
+        });
     }
 
     protected abstract void onStart() throws Exception;

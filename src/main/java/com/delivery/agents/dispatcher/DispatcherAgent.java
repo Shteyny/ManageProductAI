@@ -3,6 +3,7 @@ package com.delivery.agents.dispatcher;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
 import com.delivery.domain.enums.AgentType;
+import com.delivery.communication.AgentReadinessBehaviour;
 import com.delivery.dto.AgentRegistrationData;
 import com.delivery.services.initialization.InitializationService;
 
@@ -19,6 +20,9 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     private final List<AgentRegistrationData> agentRegistry =
             new ArrayList<>();
+
+    private volatile boolean readyForPlanning;
+    private volatile String initializationError;
 
     @Override
     protected void onStart() throws Exception {
@@ -49,9 +53,29 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                         + " agents."
         );
 
-        System.out.println(
-                "[Dispatcher] System initialization completed."
-        );
+        addBehaviour(new AgentReadinessBehaviour(this, agentRegistry, 10_000,
+                this::onAgentsReady, this::onReadinessFailed));
+        System.out.println("[Dispatcher] Ожидание подтверждения готовности агентов.");
+    }
+
+    protected void onAgentsReady() {
+        readyForPlanning = true;
+        System.out.println("[Dispatcher] Все агенты готовы. Разрешено формирование расписания.");
+        // Планирование будет подключено на этапе 5 после прохождения этого барьера.
+    }
+
+    protected void onReadinessFailed(String reason) {
+        initializationError = reason;
+        readyForPlanning = false;
+        System.err.println("[Dispatcher] Инициализация не завершена: " + reason);
+    }
+
+    public boolean isReadyForPlanning() {
+        return readyForPlanning;
+    }
+
+    public String getInitializationError() {
+        return initializationError;
     }
 
     public List<AgentRegistrationData> getAgentRegistry() {
