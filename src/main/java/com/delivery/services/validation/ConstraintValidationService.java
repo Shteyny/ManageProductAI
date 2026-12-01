@@ -118,6 +118,11 @@ public class ConstraintValidationService {
                         }
                     }
                 }
+                try {
+                    if (!new com.delivery.services.travel.TravelTimeService().feasible(stops, stores, options.averageSpeedKmh())) {
+                        for (var stop : stops) add(TRAVEL_TIME, stop.orderId(), id, "Недостаточно времени на перемещение между магазинами по координатам.");
+                    }
+                } catch (IllegalArgumentException exception) { add(INVALID_INPUT, null, id, exception.getMessage()); }
                 checkOverlaps(id, stops, VEHICLE_OVERLAP, "Разгрузки одного автомобиля пересекаются.");
             });
             group(DeliveryAssignment::timeWindowId).forEach((id, stops) ->

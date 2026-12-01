@@ -10,6 +10,6 @@ public record ReportSnapshot(int schemaVersion, DeliveryPlan plan, Initializatio
                               PlanningOptions planningOptions, OptimizationOptions optimizationOptions,
                               String failureReason) {
     public ReportSnapshot {
-        if (schemaVersion != 1 || plan == null) throw new IllegalArgumentException("Некорректный снимок отчёта.");
+        if ((schemaVersion != 1 && schemaVersion != 2) || plan == null) throw new IllegalArgumentException("Некорректный снимок отчёта.");
     }
 }

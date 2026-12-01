@@ -13,10 +13,11 @@ import jade.wrapper.StaleProxyException;
  * Управляет созданием основного JADE-контейнера
  * и запуском агентов.
  */
-public class JadeContainerManager {
+public class JadeContainerManager implements AutoCloseable {
 
     private final SystemConfig config;
     private AgentContainer container;
+    private boolean initializedRuntime;
 
     public JadeContainerManager(SystemConfig config) {
         this.config = config;
@@ -27,6 +28,8 @@ public class JadeContainerManager {
      */
     private void initializeContainer() {
         Runtime runtime = Runtime.instance();
+        runtime.setCloseVM(false);
+        initializedRuntime = true;
 
         Profile profile = new ProfileImpl(
                 config.getPlatformHost(),
@@ -43,13 +46,14 @@ public class JadeContainerManager {
 
         container = runtime.createMainContainer(profile);
 
+        if (container == null) throw new IllegalStateException("Не удалось создать основной JADE-контейнер.");
         System.out.println("[JADE] Main container created.");
     }
 
     /**
      * Создаёт и запускает агента.
      */
-    public void startAgent(String localName, Class<?> agentClass) {
+    public void startAgent(String localName, Class<?> agentClass, Object... arguments) {
         try {
             if (container == null) {
                 initializeContainer();
@@ -62,7 +66,7 @@ public class JadeContainerManager {
             AgentController controller = container.createNewAgent(
                     localName,
                     agentClass.getName(),
-                    new Object[0]
+                    arguments
             );
 
             controller.start();
@@ -77,6 +81,21 @@ public class JadeContainerManager {
                     exception
             );
         }
+    }
+
+    @Override public synchronized void close() {
+        if (!initializedRuntime) return;
+        var stopped = new java.util.concurrent.CompletableFuture<Void>();
+        Runtime.instance().invokeOnTermination(() -> stopped.complete(null));
+        try {
+            if (container != null && container.isJoined()) {
+                var shutdown = container.createNewAgent("shutdown-" + java.util.UUID.randomUUID(),
+                        PlatformShutdownAgent.class.getName(), new Object[0]);
+                shutdown.start();
+                stopped.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            } else Runtime.instance().shutDown();
+        } catch (Exception exception) { throw new IllegalStateException("Не удалось завершить JADE-платформу.", exception); }
+        finally { container = null; initializedRuntime = false; }
     }
 
     public AgentContainer getContainer() {

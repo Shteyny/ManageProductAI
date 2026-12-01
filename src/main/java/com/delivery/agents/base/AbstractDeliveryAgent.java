@@ -48,6 +48,7 @@ public abstract class AbstractDeliveryAgent extends Agent {
             );
 
         } catch (Exception exception) {
+            onInitializationFailed(exception);
             System.err.println(
                     "[JADE] Initialization error in agent: " + getLocalName()
             );
@@ -172,6 +173,8 @@ public abstract class AbstractDeliveryAgent extends Agent {
     protected final void inform(ACLMessage request, String type, Object payload) {
         send(messages.createReply(request, ACLMessage.INFORM, type, payload));
     }
+
+    protected void onInitializationFailed(Exception exception) {}
 
     protected abstract void onStart() throws Exception;
 

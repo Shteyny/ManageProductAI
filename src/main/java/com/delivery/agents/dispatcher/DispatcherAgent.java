@@ -44,8 +44,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         planningOptions = PlanningOptions.defaults();
         registerInDirectory(AgentType.DISPATCHER);
         try { agentRegistry.addAll(initializeAgents()); }
-        catch (Exception exception) { initializationError = exception.getMessage(); throw exception; }
-        addBehaviour(new AgentReadinessBehaviour(this, agentRegistry, 10_000,
+        catch (Exception exception) { initializationError = exception.getMessage(); completeFailure(initializationError); throw exception; }
+        addBehaviour(new AgentReadinessBehaviour(this, agentRegistry, getReadinessTimeoutMillis(),
                 this::onAgentsReady, this::onReadinessFailed));
         System.out.println("[Dispatcher] Ожидание подтверждения готовности агентов.");
     }
@@ -168,7 +168,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     /** Финальная точка: после проверок и применения/восстановления живых броней. */
     protected void onPlanReady(DeliveryPlan plan) {
         saveReport(plan);
-        if ("REQUIRES_REPLANNING".equals(plan.getStatus())) return;
+        if ("REQUIRES_REPLANNING".equals(plan.getStatus())) { notifyRunCompletion(plan); return; }
         System.out.println("[Validation] Жёсткие ограничения плана проверены: нарушений нет.");
         System.out.println("[Dispatcher] План сформирован: " + plan.getStatus()
                 + ", маршрутов: " + plan.getRoutes().size() + ", заказов: " + plan.getResults().size());
@@ -187,6 +187,15 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                         a.endMinute() / 60, a.endMinute() % 60, a.timeWindowId());
             }
         }
+        notifyRunCompletion(plan);
+    }
+
+    private void notifyRunCompletion(DeliveryPlan plan) {
+        var completion = runCompletion();
+        if (completion != null) {
+            if (exportError == null) completion.future().complete(plan);
+            else completion.future().completeExceptionally(new IllegalStateException(exportError));
+        }
     }
 
     protected void onSchedulingFailed(String reason) {
@@ -196,6 +205,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         draftPlan.setValidationReport(null);
         System.err.println("[Dispatcher] Ошибка планирования: " + reason);
         saveReport(draftPlan);
+        completeFailure(reason);
     }
 
     protected Path getReportOutputDirectory() {
@@ -204,7 +214,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     private void saveReport(DeliveryPlan plan) {
         try {
-            exportedReportDirectory = new ReportService().save(new ReportSnapshot(1, plan, sourceData,
+            exportedReportDirectory = new ReportService().save(new ReportSnapshot(2, plan, sourceData,
                     planningOptions, optimizationOptions, schedulingError), getReportOutputDirectory());
             exportError = null;
             System.out.println("[Export] Отчёт сохранён: " + exportedReportDirectory);
@@ -220,7 +230,27 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     protected void onReadinessFailed(String reason) {
         initializationError = reason; readyForPlanning = false;
-        System.err.println("[Dispatcher] Инициализация не завершена: " + reason);
+        var errors = new com.delivery.infrastructure.jade.AgentGroupLifecycle().stop(getContainerController(), agentRegistry);
+        if (!errors.isEmpty()) initializationError += "; ошибки остановки: " + errors;
+        System.err.println("[Dispatcher] Инициализация не завершена: " + initializationError);
+        completeFailure(initializationError);
+    }
+
+    @Override protected void onInitializationFailed(Exception exception) {
+        initializationError = exception.getMessage();
+        completeFailure(initializationError);
+    }
+
+    protected long getReadinessTimeoutMillis() { return 10_000; }
+
+    private com.delivery.config.RunCompletion runCompletion() {
+        Object[] args = getArguments();
+        if (args != null) for (Object argument : args) if (argument instanceof com.delivery.config.RunCompletion completion) return completion;
+        return null;
+    }
+    private void completeFailure(String reason) {
+        var completion = runCompletion();
+        if (completion != null) completion.future().completeExceptionally(new IllegalStateException(reason));
     }
 
     public ReplanningRequest getReplanningRequest() { return replanningRequest; }

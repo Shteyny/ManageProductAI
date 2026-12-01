@@ -98,7 +98,7 @@ public class AgentFactory {
                                 VehicleAgent.class,
                                 vehicle,
                                 "VEHICLE",
-                                "delivery-vehicle", created, batch
+                                "delivery-vehicle", created, batch, new com.delivery.dto.scheduling.TravelContext(safeList(data.getStores()))
                         )
                 );
             }
@@ -162,19 +162,21 @@ public class AgentFactory {
             String agentType,
             String serviceName,
             List<AgentController> created,
-            AgentBatchControl batch
+            AgentBatchControl batch,
+            Object... extraArguments
     ) throws StaleProxyException {
 
         String localName = buildLocalName(prefix, id);
 
-        Object[] arguments = argument == null
-                ? new Object[]{batch}
-                : new Object[]{argument, batch};
+        List<Object> arguments = new ArrayList<>();
+        if (argument != null) arguments.add(argument);
+        arguments.addAll(java.util.Arrays.asList(extraArguments));
+        arguments.add(batch);
 
         AgentController controller = container.createNewAgent(
                 localName,
                 agentClass.getName(),
-                arguments
+                arguments.toArray()
         );
 
         created.add(controller);

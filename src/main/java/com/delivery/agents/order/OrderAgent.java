@@ -161,6 +161,7 @@ public class OrderAgent extends AbstractDeliveryAgent {
         private final List<VehicleOffer> vehicles = new ArrayList<>();
         private final List<WindowOffer> windows = new ArrayList<>();
         private AID storeAgent;
+        private final Map<String, Store> storeModels = new HashMap<>();
         private Iterator<DeliveryAssignment> candidates;
         private DeliveryAssignment candidate;
         private String reason = "Нет доступного автомобиля или свободного окна для магазина.";
@@ -196,7 +197,7 @@ public class OrderAgent extends AbstractDeliveryAgent {
                         finishUnplaced("Ресурс предложенного назначения не найден.");
                         return;
                     }
-                    candidates = (forced == null ? PlacementRules.candidates(order, vehicles, windows, options.serviceMinutes())
+                    candidates = (forced == null ? PlacementRules.candidates(order, vehicles, windows, options, storeModels)
                             : List.of(forced)).iterator();
                     tryNext();
                 } catch (IllegalArgumentException exception) {
@@ -220,6 +221,7 @@ public class OrderAgent extends AbstractDeliveryAgent {
                         }, this::skipProbe);
                 case STORE -> ask(probe.aid(), MessageTypes.FIND_STORE, Map.of(), Store.class,
                         store -> {
+                            storeModels.put(store.getId(), store);
                             if (Objects.equals(order.getStoreId(), store.getId())) storeAgent = probe.aid();
                             probeNext();
                         }, this::skipProbe);
@@ -240,7 +242,7 @@ public class OrderAgent extends AbstractDeliveryAgent {
             candidate = candidates.next();
             acknowledge(storeAgent, MessageTypes.VALIDATE_PLACEMENT, candidate,
                     () -> acknowledge(vehicleAgents.get(candidate.vehicleId()), MessageTypes.RESERVE_VEHICLE,
-                            candidate, this::reserveWindow, this::rollback),
+                            new VehicleReservation(candidate, options.averageSpeedKmh()), this::reserveWindow, this::rollback),
                     diagnostic -> { reason = diagnostic; tryNext(); });
         }
 

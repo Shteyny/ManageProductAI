@@ -74,7 +74,8 @@ public class ReportExporter {
         summary.add(row("Маршрутов", plan.getRoutes().size()));
         summary.add(row("Нарушений", plan.getValidationReport() == null ? null : plan.getValidationReport().violations().size()));
         summary.add(row("Длительность разгрузки, мин", snapshot.planningOptions() == null ? null : snapshot.planningOptions().serviceMinutes()));
-        summary.add(row("Время перемещения", "Не учитывается. Интервалы относятся к разгрузке"));
+        summary.add(row("Время перемещения", snapshot.schemaVersion() >= 2
+                ? "По координатам магазинов и средней скорости. Без дорожной сети" : "В снимке схемы 1 перемещения не моделировались"));
         summary.add(row("Ошибка выполнения", snapshot.failureReason()));
         summary.add(row("Вес равномерности загрузки", snapshot.optimizationOptions() == null ? null : snapshot.optimizationOptions().loadWeight()));
         summary.add(row("Вес свободной вместимости", snapshot.optimizationOptions() == null ? null : snapshot.optimizationOptions().capacityWeight()));
@@ -86,6 +87,8 @@ public class ReportExporter {
             summary.add(row("Принято переносов поиска", optimization.acceptedMoves()));
         } else summary.add(row("Оптимизация", "Не выполнялась / не завершена"));
 
+        summary.add(row("Средняя скорость, км/ч", snapshot.schemaVersion() < 2 || snapshot.planningOptions() == null ? null : snapshot.planningOptions().averageSpeedKmh()));
+        summary.add(row("Первый участок от склада", "Не задан: координаты склада отсутствуют"));
         List<List<Object>> assignments = new ArrayList<>();
         for (OrderPlanningResult result : plan.getResults()) {
             var a = result.assignment();
@@ -104,12 +107,27 @@ public class ReportExporter {
                     a == null ? null : a.reservationId()));
         }
         List<List<Object>> routes = new ArrayList<>();
-        for (Route route : plan.getRoutes()) for (RouteStop stop : route.getStops()) {
+        for (Route route : plan.getRoutes()) {
+          DeliveryAssignment previous = null;
+          for (RouteStop stop : route.getStops()) {
             var a = stop.assignment();
+            Object distance = null, travelMinutes = null, arrival = null;
+            String travelNote = previous == null ? "Первый участок от склада не задан" : "По координатам без дорожной сети";
+            if (snapshot.schemaVersion() >= 2 && previous != null && a != null && snapshot.planningOptions() != null) {
+                try {
+                    var travel = new com.delivery.services.travel.TravelTimeService();
+                    distance = travel.distanceKm(previous.storeId(), a.storeId(), stores);
+                    int minutes = travel.minutes(previous.storeId(), a.storeId(), stores, snapshot.planningOptions().averageSpeedKmh());
+                    travelMinutes = minutes;
+                    if ((long) previous.endMinute() + minutes < Integer.MAX_VALUE) arrival = new Minute(previous.endMinute() + minutes);
+                } catch (IllegalArgumentException exception) { travelNote = exception.getMessage(); }
+            }
             routes.add(row(route.getId(), route.getVehicleId(), stop.sequence(), a == null ? null : a.orderId(),
                     a == null ? null : a.storeId(), a == null ? null : a.timeWindowId(), a == null ? null : a.quantity(),
                     a == null ? null : new Minute(a.startMinute()), a == null ? null : new Minute(a.endMinute()),
-                    a == null ? null : a.reservationId()));
+                    a == null ? null : a.reservationId(), distance, travelMinutes, arrival, travelNote));
+            previous = a;
+          }
         }
         List<List<Object>> violations = new ArrayList<>();
         if (plan.getValidationReport() != null) for (var violation : plan.getValidationReport().violations()) {
@@ -131,9 +149,9 @@ public class ReportExporter {
             }
         }
         return List.of(
-                new Table("summary", "Сводка", "План доставки. Снимок результата без времени перемещения", List.of(c("Показатель", 42), c("Значение", 85)), summary),
+                new Table("summary", "Сводка", "План доставки. Перемещения оценены по координатам без дорожной сети", List.of(c("Показатель", 42), c("Значение", 85)), summary),
                 new Table("assignments", "Назначения", "Все обработанные заказы, включая причины неназначения", List.of(c("Заказ", 20), c("Статус", 17), c("Магазин", 18), c("Название магазина", 28), c("Автомобиль", 18), c("Окно", 18), c("Количество", 14), c("Начало разгрузки", 17), c("Конец разгрузки", 17), c("Начало окна", 16), c("Конец окна", 16), c("Причина неназначения", 54), c("Ключ брони", 40)), assignments),
-                new Table("routes", "Маршруты", "Фактический состав представленного плана. Статус и пригодность указаны в сводке", List.of(c("Маршрут", 40), c("Автомобиль", 18), c("Остановка", 13), c("Заказ", 20), c("Магазин", 18), c("Окно", 18), c("Количество", 14), c("Начало разгрузки", 17), c("Конец разгрузки", 17), c("Ключ брони", 40)), routes),
+                new Table("routes", "Маршруты", "Фактический состав представленного плана. Статус и пригодность указаны в сводке", List.of(c("Маршрут", 40), c("Автомобиль", 18), c("Остановка", 13), c("Заказ", 20), c("Магазин", 18), c("Окно", 18), c("Количество", 14), c("Начало разгрузки", 17), c("Конец разгрузки", 17), c("Ключ брони", 40), c("От предыдущего магазина, км", 24), c("В пути, мин", 16), c("Возможно прибытие", 20), c("Модель перемещения", 48)), routes),
                 new Table("violations", "Нарушения", plan.getValidationReport() == null ? "Проверка не выполнена или состояние неопределённо" : violations.isEmpty() ? "Проверка выполнена: нарушений нет" : "Нарушения независимой проверки плана", List.of(c("Код нарушения", 34), c("Заказ", 20), c("Ресурс", 40), c("Описание", 86)), violations),
                 new Table("optimization", "Оптимизация", plan.getOptimizationReport() == null ? "Оптимизация не выполнялась или не завершена" : stopReason(plan.getOptimizationReport().stopReason()), List.of(c("Показатель", 38), c("До", 18), c("После", 18), c("Определение", 72)), optimization));
     }

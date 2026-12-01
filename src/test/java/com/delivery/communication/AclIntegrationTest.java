@@ -644,6 +644,123 @@ class AclIntegrationTest {
         }
     }
 
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints = {50, 250})
+    void schedulesLargerAgentGroups(int size) throws Exception {
+        InitializationData data = dataset(size, "00:00", "24:00");
+        List<Order> orders = new ArrayList<>();
+        for (int i = 0; i < size; i++) orders.add(order("L" + i, 1, 1, "S"));
+        data.setOrders(orders);
+        String previous = System.getProperty("delivery.serviceMinutes");
+        try {
+            System.setProperty("delivery.serviceMinutes", "1");
+            DeliveryPlan plan = schedule(data);
+            assertEquals(size, plan.getResults().size());
+            assertTrue(plan.getResults().stream().allMatch(r -> r.assignment() != null));
+            assertEquals(size, plan.getRoutes().get(0).getStops().size());
+        } finally {
+            if (previous == null) System.clearProperty("delivery.serviceMinutes"); else System.setProperty("delivery.serviceMinutes", previous);
+        }
+    }
+
+    @Test void repeatedInitializationPreservesRunningGroupAndWorksAfterStop() throws Exception {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        agents.addAll(List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001", "optimizer-main"));
+        start(unique(), ReinitializationProbe.class, result);
+        assertTrue(result.get(10, TimeUnit.SECONDS));
+        for (String name : List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001", "optimizer-main")) {
+            container.getAgent(name).kill();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try { container.getAgent(name); }
+                catch (jade.wrapper.ControllerException gone) { break; }
+                assertTrue(System.nanoTime() < end); Thread.sleep(10);
+            }
+        }
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), JsonPlanningDispatcher.class, completed);
+        assertEquals("DRAFT", completed.get(20, TimeUnit.SECONDS).getStatus());
+    }
+    public static class ReinitializationProbe extends Agent {
+        @Override @SuppressWarnings("unchecked") protected void setup() {
+            CompletableFuture<Boolean> result = (CompletableFuture<Boolean>) getArguments()[0];
+            try {
+                var initialization = new com.delivery.services.initialization.InitializationService(getContainerController());
+                var first = initialization.initialize();
+                try { initialization.initialize(); result.complete(false); }
+                catch (jade.wrapper.StaleProxyException expected) {
+                    boolean intact = true;
+                    for (var agent : first) intact &= getContainerController().getAgent(agent.getLocalName()) != null;
+                    result.complete(intact);
+                }
+            } catch (Exception exception) { result.completeExceptionally(exception); }
+            doDelete();
+        }
+    }
+
+    @Test void readinessTimeoutStopsOwnedGroupBeforePlanning() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        agents.addAll(List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main", "silent-startup"));
+        CompletableFuture<String> failure = new CompletableFuture<>();
+        start(unique(), StartupTimeoutDispatcher.class, data, failure);
+        assertTrue(failure.get(10, TimeUnit.SECONDS).contains("Тайм-аут"));
+        for (String name : List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main", "silent-startup")) {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try { container.getAgent(name); }
+                catch (jade.wrapper.ControllerException gone) { break; }
+                assertTrue(System.nanoTime() < end); Thread.sleep(10);
+            }
+        }
+    }
+    public static class StartupTimeoutDispatcher extends DispatcherAgent {
+        @Override protected long getReadinessTimeoutMillis() { return 500; }
+        @Override protected List<AgentRegistrationData> initializeAgents() throws Exception {
+            InitializationData data = (InitializationData) getArguments()[0]; rememberInitializationData(data);
+            var registry = new ArrayList<>(new AgentFactory().createAgents(getContainerController(), data));
+            getContainerController().createNewAgent("silent-startup", FaultAgent.class.getName(), new Object[]{"silent"}).start();
+            registry.add(new AgentRegistrationData("silent-startup", "VEHICLE", AgentType.VEHICLE.getServiceType()));
+            return registry;
+        }
+        @Override @SuppressWarnings("unchecked") protected void onReadinessFailed(String reason) {
+            super.onReadinessFailed(reason);
+            if (getDraftPlan() != null || isReadyForPlanning()) throw new AssertionError("Планирование не остановлено");
+            ((CompletableFuture<String>) getArguments()[1]).complete(getInitializationError());
+        }
+    }
+
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void accountsForTravelBetweenDifferentStores(boolean enoughTime) throws Exception {
+        var data = dataset(10, "09:00", "10:00");
+        data.getStores().get(0).setId("A");
+        Store second = new Store(); second.setId("B"); second.setName("Второй"); second.setLongitude(1);
+        data.setStores(List.of(data.getStores().get(0), second));
+        data.setOrders(List.of(order("A", 5, 2, "A"), order("B", 5, 1, "B")));
+        data.setTimeWindows(List.of(window("WA", "A", "09:00", "10:00"), window("WB", "B", "09:00", enoughTime ? "18:00" : "10:30")));
+        String previous = System.getProperty("delivery.averageSpeedKmh");
+        try {
+            System.setProperty("delivery.averageSpeedKmh", "60");
+            var plan = schedule(data);
+            var result = plan.getResults().stream().filter(r -> r.orderId().equals("B")).findFirst().orElseThrow();
+            if (enoughTime) { assertEquals("DRAFT", plan.getStatus()); assertEquals(682, result.assignment().startMinute()); }
+            else { assertEquals("PARTIAL", plan.getStatus()); assertNull(result.assignment()); }
+        } finally { if (previous == null) System.clearProperty("delivery.averageSpeedKmh"); else System.setProperty("delivery.averageSpeedKmh", previous); }
+    }
+
+    @Test void concurrentVehiclesCannotReserveSameReceivingWindow() throws Exception {
+        String target = unique(); start(target, TimeWindowAgent.class, window("TW", "S", "09:00", "10:00"));
+        List<CompletableFuture<ACLMessage>> replies = new ArrayList<>();
+        for (String id : List.of("A", "B")) {
+            CompletableFuture<ACLMessage> reply = new CompletableFuture<>(); replies.add(reply);
+            start(unique(), RequestAgent.class, target, MessageTypes.RESERVE_TIME_WINDOW,
+                    (Consumer<ACLMessage>) m -> {}, reply,
+                    new DeliveryAssignment(id, id, "S", id, "TW", 1, 540, 570));
+        }
+        List<Integer> results = new ArrayList<>();
+        for (var reply : replies) results.add(reply.get(5, TimeUnit.SECONDS).getPerformative());
+        assertEquals(1, results.stream().filter(code -> code == ACLMessage.INFORM).count());
+        assertEquals(1, results.stream().filter(code -> code == ACLMessage.REFUSE).count());
+    }
+
     private InitializationData dataset(double capacity, String start, String end) {
         InitializationData data = new InitializationData();
         Store store = new Store(); store.setId("S"); store.setName("Магазин");

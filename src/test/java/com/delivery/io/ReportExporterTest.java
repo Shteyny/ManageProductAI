@@ -149,6 +149,15 @@ class ReportExporterTest {
         assertEquals(csv, Files.readString(temp.resolve("summary.csv")));
     }
 
+    @Test void legacyAndTravelSnapshotsHaveDistinctModelMetadata() throws Exception {
+        var old = snapshot();
+        var legacy = new ReportService().save(old, temp);
+        var current = new ReportService().save(new ReportSnapshot(2, old.plan(), old.input(), old.planningOptions(), old.optimizationOptions(), null), temp);
+        assertTrue(Files.readString(legacy.resolve("summary.csv")).contains("В снимке схемы 1 перемещения не моделировались"));
+        assertTrue(Files.readString(current.resolve("summary.csv")).contains("По координатам магазинов"));
+        assertEquals(2, new ObjectMapper().readValue(current.resolve("plan.json").toFile(), ReportSnapshot.class).schemaVersion());
+    }
+
     @Test void emptyPlanStillHasReadableHeadersAndSummary() throws Exception {
         ReportSnapshot source = snapshot(); source.plan().setResults(List.of()); source.plan().setRoutes(List.of());
         source.input().setOrders(List.of());

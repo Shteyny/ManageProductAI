@@ -45,6 +45,11 @@ public class ReservationBook {
                 .map(e -> new TimeSlot(e.assignment().startMinute(), e.assignment().endMinute())).toList();
     }
 
+    public List<DeliveryAssignment> assignments() {
+        expire();
+        return entries.values().stream().map(Entry::assignment).toList();
+    }
+
     public void reserve(String owner, DeliveryAssignment assignment) {
         expire();
         Entry previous = entries.get(assignment.reservationId());

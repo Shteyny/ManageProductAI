@@ -44,7 +44,7 @@ public class OptimizationService {
                     for (TimeWindow window : safe(request.data().getTimeWindows()).stream().sorted(Comparator.comparing(TimeWindow::getId)).toList()) {
                         if (nanoTime.getAsLong() >= deadline) { stop = "TIME_LIMIT"; break search; }
                         if (evaluated >= request.options().maxCandidates()) { stop = "CANDIDATE_LIMIT"; break search; }
-                        List<DeliveryAssignment> candidates = candidate(order, vehicle, window, others, request.planningOptions());
+                        List<DeliveryAssignment> candidates = candidate(order, vehicle, window, others, request.planningOptions(), request.data());
                         for (DeliveryAssignment assignment : candidates) {
                             List<OrderPlanningResult> results = new ArrayList<>();
                             for (OrderPlanningResult result : best.getResults()) {
@@ -71,7 +71,7 @@ public class OptimizationService {
     }
 
     private List<DeliveryAssignment> candidate(Order order, Vehicle vehicle, TimeWindow window,
-                                               List<DeliveryAssignment> others, PlanningOptions options) {
+                                               List<DeliveryAssignment> others, PlanningOptions options, InitializationData data) {
         if (!vehicle.getAvailable() || !Double.isFinite(vehicle.getCapacity()) || vehicle.getCapacity() <= 0
                 || !Objects.equals(order.getStoreId(), window.getStoreId())) return List.of();
         double used = others.stream().filter(a -> vehicle.getId().equals(a.vehicleId())).mapToDouble(DeliveryAssignment::quantity).sum();
@@ -79,10 +79,11 @@ public class OptimizationService {
                 .map(a -> new TimeSlot(a.startMinute(), a.endMinute())).toList();
         List<TimeSlot> windowSlots = others.stream().filter(a -> window.getId().equals(a.timeWindowId()))
                 .map(a -> new TimeSlot(a.startMinute(), a.endMinute())).toList();
-        VehicleOffer offer = new VehicleOffer(vehicle.getId(), true, vehicle.getCapacity() - used, vehicleSlots);
+        VehicleOffer offer = new VehicleOffer(vehicle.getId(), true, vehicle.getCapacity() - used, vehicleSlots, others.stream().filter(a -> vehicle.getId().equals(a.vehicleId())).toList());
         WindowOffer windowOffer = new WindowOffer(window.getId(), window.getStoreId(), PlacementRules.minute(window.getStart()),
                 PlacementRules.minute(window.getEnd()), windowSlots);
-        return PlacementRules.candidates(order, List.of(offer), List.of(windowOffer), options.serviceMinutes());
+        Map<String, Store> stores = new HashMap<>(); for (Store store : safe(data.getStores())) stores.put(store.getId(), store);
+        return PlacementRules.candidates(order, List.of(offer), List.of(windowOffer), options, stores);
     }
 
     private <T> List<T> safe(List<T> list) { return list == null ? List.of() : list; }

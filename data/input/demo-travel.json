@@ -1,0 +1,56 @@
+{
+  "stores": [
+    {
+      "id": "A",
+      "name": "Условный магазин А",
+      "address": "Тестовая точка А",
+      "latitude": 0,
+      "longitude": 0
+    },
+    {
+      "id": "B",
+      "name": "Условный магазин Б",
+      "address": "Тестовая точка Б",
+      "latitude": 0,
+      "longitude": 1
+    }
+  ],
+  "orders": [
+    {
+      "id": "A",
+      "productId": "P001",
+      "quantity": 5,
+      "storeId": "A",
+      "priority": 2
+    },
+    {
+      "id": "B",
+      "productId": "P001",
+      "quantity": 5,
+      "storeId": "B",
+      "priority": 1
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "V001",
+      "capacity": 10,
+      "costPerKm": 25.5,
+      "available": true
+    }
+  ],
+  "timeWindows": [
+    {
+      "id": "WA",
+      "storeId": "A",
+      "start": "09:00",
+      "end": "10:00"
+    },
+    {
+      "id": "WB",
+      "storeId": "B",
+      "start": "09:00",
+      "end": "18:00"
+    }
+  ]
+}

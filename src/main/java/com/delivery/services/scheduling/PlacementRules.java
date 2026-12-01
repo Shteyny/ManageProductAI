@@ -27,6 +27,45 @@ public final class PlacementRules {
     }
 
     public static List<DeliveryAssignment> candidates(Order order, List<VehicleOffer> vehicles,
+            List<WindowOffer> windows, com.delivery.dto.scheduling.PlanningOptions options,
+            java.util.Map<String, com.delivery.domain.model.Store> stores) {
+        List<DeliveryAssignment> result = new ArrayList<>();
+        var travel = new com.delivery.services.travel.TravelTimeService();
+        for (VehicleOffer vehicle : vehicles) for (WindowOffer window : windows) {
+            if (!vehicle.available() || vehicle.remainingCapacity() < order.getQuantity() || !order.getStoreId().equals(window.storeId())) continue;
+            int start = window.startMinute();
+            var occupied = Stream.concat(vehicle.occupied().stream(), window.occupied().stream())
+                    .sorted(Comparator.comparingInt(TimeSlot::startMinute)).toList();
+            while ((long) start + options.serviceMinutes() <= window.endMinute()) {
+                int nextStart = start;
+                for (var slot : occupied) if (start < slot.endMinute() && slot.startMinute() < start + options.serviceMinutes()) {
+                    nextStart = slot.endMinute(); break;
+                }
+                if (nextStart != start) { start = nextStart; continue; }
+                DeliveryAssignment previous = null, next = null;
+                for (var assignment : vehicle.assignments().stream().sorted(Comparator.comparingInt(DeliveryAssignment::startMinute)).toList()) {
+                    if (assignment.endMinute() <= start) previous = assignment;
+                    else if (assignment.startMinute() >= start + options.serviceMinutes()) { next = assignment; break; }
+                }
+                if (previous != null) {
+                    long arrival = (long) previous.endMinute() + travel.minutes(previous.storeId(), order.getStoreId(), stores, options.averageSpeedKmh());
+                    if (arrival > window.endMinute()) break;
+                    if (arrival > start) { start = (int) arrival; continue; }
+                }
+                if (next != null && (long) start + options.serviceMinutes()
+                        + travel.minutes(order.getStoreId(), next.storeId(), stores, options.averageSpeedKmh()) > next.startMinute()) {
+                    start = next.endMinute(); continue;
+                }
+                result.add(new DeliveryAssignment(UUID.randomUUID().toString(), order.getId(), order.getStoreId(),
+                        vehicle.vehicleId(), window.timeWindowId(), order.getQuantity(), start, start + options.serviceMinutes()));
+                break;
+            }
+        }
+        return result.stream().sorted(Comparator.comparingInt(DeliveryAssignment::startMinute)
+                .thenComparing(DeliveryAssignment::vehicleId).thenComparing(DeliveryAssignment::timeWindowId)).toList();
+    }
+
+    public static List<DeliveryAssignment> candidates(Order order, List<VehicleOffer> vehicles,
                                                        List<WindowOffer> windows, int serviceMinutes) {
         if (order.getId() == null || order.getId().isBlank() || order.getQuantity() <= 0
                 || order.getStoreId() == null || order.getStoreId().isBlank()

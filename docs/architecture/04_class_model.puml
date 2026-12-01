@@ -1,0 +1,54 @@
+@startuml
+title Основные классы системы доставки
+class InitializationData
+class Store
+class Order
+class Vehicle
+class TimeWindow
+InitializationData o-- Store
+InitializationData o-- Order
+InitializationData o-- Vehicle
+InitializationData o-- TimeWindow
+class DeliveryPlan
+class Route
+class RouteStop
+class DeliveryAssignment
+DeliveryPlan o-- Route
+Route o-- RouteStop
+RouteStop --> DeliveryAssignment
+DeliveryAssignment --> Order
+DeliveryAssignment --> Vehicle
+DeliveryAssignment --> TimeWindow
+class InputDataLoader
+class InitializationService
+class AgentFactory
+InitializationService --> InputDataLoader
+InitializationService --> AgentFactory
+abstract class AbstractDeliveryAgent
+class DispatcherAgent
+class OrderAgent
+class VehicleAgent
+class StoreAgent
+class TimeWindowAgent
+class OptimizerAgent
+AbstractDeliveryAgent <|-- DispatcherAgent
+AbstractDeliveryAgent <|-- OrderAgent
+AbstractDeliveryAgent <|-- VehicleAgent
+AbstractDeliveryAgent <|-- StoreAgent
+AbstractDeliveryAgent <|-- TimeWindowAgent
+AbstractDeliveryAgent <|-- OptimizerAgent
+class SchedulingService
+class OptimizationService
+class TravelTimeService
+class ConstraintValidationService
+class PlanApplicationService
+class ReportService
+DispatcherAgent --> SchedulingService
+DispatcherAgent --> ConstraintValidationService
+DispatcherAgent --> PlanApplicationService
+DispatcherAgent --> ReportService
+OptimizerAgent --> OptimizationService
+OrderAgent --> TravelTimeService
+VehicleAgent --> TravelTimeService
+ConstraintValidationService --> TravelTimeService
+@enduml
