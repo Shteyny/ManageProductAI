@@ -23,6 +23,10 @@ public class OrderAgent extends AbstractDeliveryAgent {
     private OrderStatus status = OrderStatus.NEW;
     private OrderPlanningResult result;
     private PlanningOptions plannedOptions;
+    private AID controller;
+    private AID assignedVehicleAgent;
+    private AID assignedWindowAgent;
+    private final Set<String> completedResets = new LinkedHashSet<>();
 
     @Override protected void onStart() throws Exception {
         order = getRequiredArgument(Order.class);
@@ -32,9 +36,11 @@ public class OrderAgent extends AbstractDeliveryAgent {
     @Override protected boolean handleRequest(ACLMessage request) throws Exception {
         switch (request.getOntology()) {
             case MessageTypes.GET_ORDER -> inform(request, request.getOntology(), order);
+            case MessageTypes.RESET_ORDER -> resetOrder(request);
+            case MessageTypes.APPLY_ORDER_RESULT -> applyResult(request);
             case MessageTypes.SCHEDULE_ORDER -> {
                 PlanningOptions options = messages.readContent(request, PlanningOptions.class);
-                if (status == OrderStatus.PLANNING || status == OrderStatus.FAILED) {
+                if (status == OrderStatus.PLANNING || status == OrderStatus.RESETTING || status == OrderStatus.FAILED) {
                     throw new RequestRefusedException("Заказ занят или требует восстановления после ошибки.");
                 }
                 if (result != null) {
@@ -43,7 +49,8 @@ public class OrderAgent extends AbstractDeliveryAgent {
                     }
                     inform(request, MessageTypes.ORDER_RESULT, result);
                 } else {
-                    Planner planner = new Planner(request, options);
+                    requireController(request);
+                    Planner planner = new Planner(request, options, null);
                     // Поиск DF выполняется до смены состояния: ошибка не оставляет заказ в PLANNING.
                     planner.discover();
                     status = OrderStatus.PLANNING;
@@ -59,11 +66,94 @@ public class OrderAgent extends AbstractDeliveryAgent {
     public Order getOrder() { return order; }
     public OrderStatus getStatus() { return status; }
 
+    private void requireController(ACLMessage request) {
+        if (controller != null && !controller.equals(request.getSender())) {
+            throw new RequestRefusedException("Заказ управляется другим диспетчером.");
+        }
+        if (controller == null) controller = request.getSender();
+    }
+
+    private void applyResult(ACLMessage request) throws Exception {
+        requireController(request);
+        ApplyOrderRequest application = messages.readContent(request, ApplyOrderRequest.class);
+        OrderPlanningResult proposed = application.result();
+        if (!order.getId().equals(proposed.orderId())) throw new IllegalArgumentException("Результат относится к другому заказу.");
+        if (status == OrderStatus.PLANNING || status == OrderStatus.RESETTING || status == OrderStatus.FAILED) {
+            throw new RequestRefusedException("Заказ занят или требует восстановления.");
+        }
+        if (result != null) {
+            if (!result.equals(proposed) || !application.options().equals(plannedOptions)) {
+                throw new RequestRefusedException("Перед заменой назначения необходимо снять прежнюю бронь.");
+            }
+            inform(request, MessageTypes.ORDER_RESULT, result);
+            return;
+        }
+        if (proposed.assignment() == null) {
+            result = proposed; plannedOptions = application.options(); status = OrderStatus.UNPLACED;
+            inform(request, MessageTypes.ORDER_RESULT, result);
+            return;
+        }
+        DeliveryAssignment assignment = proposed.assignment();
+        if (!Objects.equals(order.getStoreId(), assignment.storeId()) || order.getQuantity() != assignment.quantity()
+                || assignment.endMinute() - assignment.startMinute() != application.options().serviceMinutes()) {
+            throw new IllegalArgumentException("Назначение не соответствует исходному заказу или длительности.");
+        }
+        Planner planner = new Planner(request, application.options(), assignment);
+        planner.discover();
+        status = OrderStatus.PLANNING; plannedOptions = application.options(); planner.probeNext();
+    }
+
+    private void resetOrder(ACLMessage request) {
+        requireController(request);
+        ResetOrderRequest reset = messages.readContent(request, ResetOrderRequest.class);
+        if (completedResets.contains(reset.operationId())) {
+            inform(request, MessageTypes.RESET_ORDER, reset);
+            return;
+        }
+        if (status == OrderStatus.PLANNING || status == OrderStatus.RESETTING || status == OrderStatus.FAILED) {
+            throw new RequestRefusedException("Сброс занятого или неопределённого заказа запрещён.");
+        }
+        if (result == null || result.assignment() == null) {
+            completeReset(request, reset);
+            return;
+        }
+        status = OrderStatus.RESETTING;
+        ReservationKey key = new ReservationKey(result.assignment().reservationId());
+        releaseForReset(assignedVehicleAgent, key, vehicleError ->
+                releaseForReset(assignedWindowAgent, key, windowError -> {
+                    if (vehicleError != null || windowError != null) {
+                        status = OrderStatus.FAILED;
+                        send(messages.createReply(request, ACLMessage.FAILURE, MessageTypes.ERROR,
+                                new ProtocolError("Не подтверждено освобождение заказа: " + vehicleError + "; " + windowError)));
+                    } else completeReset(request, reset);
+                }));
+    }
+
+    private void releaseForReset(AID receiver, ReservationKey key, Consumer<String> completed) {
+        if (receiver == null) { completed.accept("Не сохранён адрес ресурса"); return; }
+        addBehaviour(new AclRequestBehaviour(this, receiver, MessageTypes.RELEASE_RESERVATION, key, RPC_MILLIS, reply -> {
+            try {
+                if (reply.getPerformative() != ACLMessage.INFORM || !MessageTypes.RELEASE_RESERVATION.equals(reply.getOntology())
+                        || !key.equals(messages.readContent(reply, ReservationKey.class))) {
+                    completed.accept("Ресурс не подтвердил освобождение: " + receiver.getLocalName());
+                } else completed.accept(null);
+            } catch (IllegalArgumentException exception) { completed.accept(exception.getMessage()); }
+        }, completed));
+    }
+
+    private void completeReset(ACLMessage request, ResetOrderRequest reset) {
+        result = null; plannedOptions = null; assignedVehicleAgent = null; assignedWindowAgent = null;
+        status = OrderStatus.NEW;
+        completedResets.add(reset.operationId());
+        inform(request, MessageTypes.RESET_ORDER, reset);
+    }
+
     private record Probe(AID aid, AgentType type) {}
 
     private final class Planner {
         private final ACLMessage original;
         private final PlanningOptions options;
+        private final DeliveryAssignment forced;
         private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         private final Deque<Probe> probes = new ArrayDeque<>();
         private final Map<String, AID> vehicleAgents = new HashMap<>();
@@ -75,9 +165,8 @@ public class OrderAgent extends AbstractDeliveryAgent {
         private DeliveryAssignment candidate;
         private String reason = "Нет доступного автомобиля или свободного окна для магазина.";
 
-        private Planner(ACLMessage original, PlanningOptions options) {
-            this.original = original;
-            this.options = options;
+        private Planner(ACLMessage original, PlanningOptions options, DeliveryAssignment forced) {
+            this.original = original; this.options = options; this.forced = forced;
         }
 
         private void discover() throws Exception {
@@ -103,7 +192,12 @@ public class OrderAgent extends AbstractDeliveryAgent {
                     return;
                 }
                 try {
-                    candidates = PlacementRules.candidates(order, vehicles, windows, options.serviceMinutes()).iterator();
+                    if (forced != null && (!vehicleAgents.containsKey(forced.vehicleId()) || !windowAgents.containsKey(forced.timeWindowId()))) {
+                        finishUnplaced("Ресурс предложенного назначения не найден.");
+                        return;
+                    }
+                    candidates = (forced == null ? PlacementRules.candidates(order, vehicles, windows, options.serviceMinutes())
+                            : List.of(forced)).iterator();
                     tryNext();
                 } catch (IllegalArgumentException exception) {
                     finishUnplaced(exception.getMessage());
@@ -164,6 +258,8 @@ public class OrderAgent extends AbstractDeliveryAgent {
             acknowledge(windowAgents.get(candidate.timeWindowId()), MessageTypes.CONFIRM_RESERVATION,
                     new ReservationKey(candidate.reservationId()), () -> {
                         result = OrderPlanningResult.assigned(candidate);
+                        assignedVehicleAgent = vehicleAgents.get(candidate.vehicleId());
+                        assignedWindowAgent = windowAgents.get(candidate.timeWindowId());
                         status = OrderStatus.ASSIGNED;
                         inform(original, MessageTypes.ORDER_RESULT, result);
                     }, this::rollback);

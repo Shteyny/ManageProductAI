@@ -94,7 +94,7 @@ public class SchedulingService {
                     } catch (IllegalArgumentException exception) { fail(exception.getMessage()); return; }
                     results.add(result);
                     plan.setResults(results);
-                    plan.setRoutes(buildRoutes(results));
+                    plan.setRoutes(PlanAssembler.assemble(plan.getId(), results).getRoutes());
                     scheduleNext();
                 }, this::fail));
     }
@@ -106,27 +106,6 @@ public class SchedulingService {
             catch (IllegalArgumentException exception) { reason = "Некорректный ACL-ответ."; }
             throw new IllegalArgumentException(reason == null ? "Агент не завершил планирование." : reason);
         }
-    }
-
-    private List<Route> buildRoutes(List<OrderPlanningResult> results) {
-        Map<String, List<DeliveryAssignment>> byVehicle = new TreeMap<>();
-        for (OrderPlanningResult result : results) {
-            if (result.status() == OrderStatus.ASSIGNED) {
-                byVehicle.computeIfAbsent(result.assignment().vehicleId(), ignored -> new ArrayList<>()).add(result.assignment());
-            }
-        }
-        List<Route> routes = new ArrayList<>();
-        byVehicle.forEach((vehicleId, assignments) -> {
-            assignments.sort(Comparator.comparingInt(DeliveryAssignment::startMinute).thenComparing(DeliveryAssignment::orderId));
-            List<RouteStop> stops = new ArrayList<>();
-            for (DeliveryAssignment assignment : assignments) stops.add(new RouteStop(stops.size() + 1, assignment));
-            Route route = new Route();
-            route.setId(plan.getId() + "-" + vehicleId);
-            route.setVehicleId(vehicleId);
-            route.setStops(stops);
-            routes.add(route);
-        });
-        return routes;
     }
 
     private void fail(String reason) {

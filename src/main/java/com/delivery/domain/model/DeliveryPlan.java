@@ -8,11 +8,14 @@ import java.util.List;
 public class DeliveryPlan {
     private String id;
     private String status;
+    private com.delivery.dto.optimization.OptimizationReport optimizationReport;
     private ValidationReport validationReport;
     private List<Route> routes = List.of();
     private List<OrderPlanningResult> results = List.of();
 
     public DeliveryPlan() {}
+    public com.delivery.dto.optimization.OptimizationReport getOptimizationReport() { return optimizationReport; }
+    public void setOptimizationReport(com.delivery.dto.optimization.OptimizationReport report) { optimizationReport = report; }
     public ValidationReport getValidationReport() { return validationReport; }
     public void setValidationReport(ValidationReport validationReport) { this.validationReport = validationReport; }
     public String getId() { return id; }

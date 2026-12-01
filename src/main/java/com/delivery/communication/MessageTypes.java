@@ -8,6 +8,10 @@ public final class MessageTypes {
     public static final String PING = "PING";
     public static final String PONG = "PONG";
     public static final String ERROR = "ERROR";
+    public static final String RESET_ORDER = "RESET_ORDER";
+    public static final String APPLY_ORDER_RESULT = "APPLY_ORDER_RESULT";
+    public static final String OPTIMIZE_PLAN = "OPTIMIZE_PLAN";
+    public static final String OPTIMIZATION_RESULT = "OPTIMIZATION_RESULT";
     public static final String GET_ORDER = "GET_ORDER";
     public static final String SCHEDULE_ORDER = "SCHEDULE_ORDER";
     public static final String ORDER_RESULT = "ORDER_RESULT";

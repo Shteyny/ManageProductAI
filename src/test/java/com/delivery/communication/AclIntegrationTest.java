@@ -316,8 +316,8 @@ class AclIntegrationTest {
 
     public static class JsonPlanningDispatcher extends DispatcherAgent {
         @Override @SuppressWarnings("unchecked")
-        protected void onDraftPlanReady(DeliveryPlan plan) {
-            super.onDraftPlanReady(plan);
+        protected void onPlanReady(DeliveryPlan plan) {
+            super.onPlanReady(plan);
             ((CompletableFuture<DeliveryPlan>) getArguments()[0]).complete(plan);
         }
     }
@@ -340,6 +340,169 @@ class AclIntegrationTest {
             plan.setRoutes(List.of()); // Подмена готового расписания до независимой проверки.
             super.onDraftPlanReady(plan);
             if (getReplanningRequest() == null) throw new AssertionError("Нет запроса переразмещения");
+        }
+    }
+
+    @Test
+    void optimizerImprovesPlanAndActuallyRebooksBothVehicles() throws Exception {
+        InitializationData data = optimizationDataset();
+        DeliveryPlan plan = schedule(data);
+        var report = plan.getOptimizationReport();
+        assertNotNull(report);
+        assertTrue(report.applied(), report.toString());
+        assertTrue(report.finalScore().compareTo(report.initialScore()) < 0);
+        assertEquals(2, plan.getRoutes().size());
+        for (String vehicle : List.of("V1", "V2")) {
+            ACLMessage reply = request("vehicle-" + vehicle, MessageTypes.FIND_VEHICLE, message -> {});
+            VehicleOffer offer = MESSAGES.readContent(reply, VehicleOffer.class);
+            assertEquals(5, offer.remainingCapacity());
+            assertEquals(1, offer.occupied().size());
+        }
+        for (OrderPlanningResult expected : plan.getResults()) {
+            CompletableFuture<ACLMessage> response = new CompletableFuture<>();
+            start(unique(), RequestAgent.class, "order-" + expected.orderId(), MessageTypes.SCHEDULE_ORDER,
+                    (Consumer<ACLMessage>) message -> {}, response, new PlanningOptions(30));
+            assertEquals(expected, MESSAGES.readContent(response.get(5, TimeUnit.SECONDS), OrderPlanningResult.class));
+        }
+    }
+
+    @Test
+    void failedImprovedAssignmentRestoresOriginalLiveReservations() throws Exception {
+        InitializationData data = optimizationDataset();
+        DeliveryPlan plan = controlledSchedule(data, "apply-fails");
+        assertEquals("DRAFT", plan.getStatus());
+        assertFalse(plan.getOptimizationReport().applied());
+        assertEquals("APPLY_FAILED_RESTORED", plan.getOptimizationReport().stopReason());
+        assertEquals(1, plan.getRoutes().size());
+        assertEquals("V1", plan.getRoutes().get(0).getVehicleId());
+        assertEquals(0, MESSAGES.readContent(request("vehicle-V1", MessageTypes.FIND_VEHICLE, m -> {}), VehicleOffer.class).remainingCapacity());
+        assertEquals(10, MESSAGES.readContent(request("vehicle-V2", MessageTypes.FIND_VEHICLE, m -> {}), VehicleOffer.class).remainingCapacity());
+    }
+
+    @Test
+    void uncertainInitialReleaseStopsReplacement() throws Exception {
+        var exception = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> controlledSchedule(optimizationDataset(), "release-fails"));
+        assertTrue(exception.getCause().getMessage().contains("освобождение"), exception.toString());
+        assertEquals(10, MESSAGES.readContent(request("vehicle-V2", MessageTypes.FIND_VEHICLE, m -> {}), VehicleOffer.class).remainingCapacity());
+    }
+
+    @Test
+    void repairsOneInvalidDraftAfterReleasingItsOriginalBookings() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        agents.addAll(List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), OnceTamperingDispatcher.class, data, completed);
+        DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+        assertEquals("DRAFT", plan.getStatus());
+        assertTrue(plan.getValidationReport().isValid());
+        assertEquals(1, plan.getRoutes().size());
+        assertEquals(0, MESSAGES.readContent(request("vehicle-V", MessageTypes.FIND_VEHICLE, m -> {}), VehicleOffer.class).remainingCapacity());
+    }
+
+    @Test
+    void anotherClientCannotResetManagedOrder() throws Exception {
+        DeliveryPlan plan = schedule(dataset(10, "09:00", "10:00"));
+        CompletableFuture<ACLMessage> response = new CompletableFuture<>();
+        start(unique(), RequestAgent.class, "order-O", MessageTypes.RESET_ORDER, (Consumer<ACLMessage>) m -> {}, response,
+                new ResetOrderRequest("external-reset"));
+        assertEquals(ACLMessage.REFUSE, response.get(5, TimeUnit.SECONDS).getPerformative());
+        assertEquals(0, MESSAGES.readContent(request("vehicle-V", MessageTypes.FIND_VEHICLE, m -> {}), VehicleOffer.class).remainingCapacity());
+        assertEquals("DRAFT", plan.getStatus());
+    }
+
+    private InitializationData optimizationDataset() {
+        InitializationData data = dataset(10, "09:00", "11:00");
+        Vehicle first = data.getVehicles().get(0); first.setId("V1");
+        Vehicle second = new Vehicle(); second.setId("V2"); second.setCapacity(10); second.setAvailable(true);
+        data.setVehicles(List.of(first, second));
+        data.setOrders(List.of(order("A", 5, 1, "S"), order("B", 5, 1, "S")));
+        return data;
+    }
+
+    private DeliveryPlan controlledSchedule(InitializationData data, String mode) throws Exception {
+        agents.addAll(List.of("store-S", "order-A", "order-B", "vehicle-V1", "vehicle-V2", "time-window-TW", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), ControlledVehicleDispatcher.class, data, completed, mode);
+        return completed.get(20, TimeUnit.SECONDS);
+    }
+
+    public static class OnceTamperingDispatcher extends PlanningDispatcher {
+        private boolean tampered;
+        @Override protected void onDraftPlanReady(DeliveryPlan plan) {
+            if (!tampered) { tampered = true; plan.setRoutes(List.of()); }
+            super.onDraftPlanReady(plan);
+        }
+        @Override protected void onPlanReady(DeliveryPlan plan) {
+            if (getReplanningRequest() != null) throw new AssertionError("Запрос переразмещения не закрыт");
+            super.onPlanReady(plan);
+        }
+    }
+
+    public static class ControlledVehicleDispatcher extends PlanningDispatcher {
+        @Override protected List<AgentRegistrationData> initializeAgents() throws Exception {
+            InitializationData original = (InitializationData) getArguments()[0];
+            String mode = (String) getArguments()[2];
+            rememberInitializationData(original);
+            InitializationData creation = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(original, InitializationData.class);
+            String targetId = "release-fails".equals(mode) ? "V1" : "V2";
+            Vehicle target = creation.getVehicles().stream().filter(v -> targetId.equals(v.getId())).findFirst().orElseThrow();
+            creation.setVehicles(creation.getVehicles().stream().filter(v -> !targetId.equals(v.getId())).toList());
+            List<AgentRegistrationData> registry = new ArrayList<>(new AgentFactory().createAgents(getContainerController(), creation));
+            String name = "vehicle-" + targetId;
+            getContainerController().createNewAgent(name, ControlledVehicle.class.getName(), new Object[]{target, mode}).start();
+            registry.add(new AgentRegistrationData(name, "VEHICLE", AgentType.VEHICLE.getServiceType()));
+            return registry;
+        }
+    }
+
+    public static class ControlledVehicle extends VehicleAgent {
+        @Override protected boolean handleRequest(ACLMessage request) {
+            String mode = (String) getArguments()[1];
+            if (("apply-fails".equals(mode) && MessageTypes.RESERVE_VEHICLE.equals(request.getOntology()))
+                    || ("release-fails".equals(mode) && MessageTypes.RELEASE_RESERVATION.equals(request.getOntology()))) {
+                throw new RequestRefusedException("Проверяем отказ изменения ресурса.");
+            }
+            return super.handleRequest(request);
+        }
+    }
+
+    @Test
+    void duplicateResetDoesNotEraseReappliedAssignment() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        agents.addAll(List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), ResetReplayDispatcher.class, data, completed);
+        assertEquals("DRAFT", completed.get(20, TimeUnit.SECONDS).getStatus());
+    }
+
+    public static class ResetReplayDispatcher extends PlanningDispatcher {
+        @Override protected void onPlanReady(DeliveryPlan plan) {
+            ResetOrderRequest reset = new ResetOrderRequest("replayed-reset");
+            OrderPlanningResult original = plan.getResults().get(0);
+            rpc("order-O", MessageTypes.RESET_ORDER, reset, first -> {
+                rpc("order-O", MessageTypes.APPLY_ORDER_RESULT, new ApplyOrderRequest(original, new PlanningOptions(30)), applied -> {
+                    assertEquals(original, messages.readContent(applied, OrderPlanningResult.class));
+                    rpc("order-O", MessageTypes.RESET_ORDER, reset, duplicate -> {
+                        rpc("vehicle-V", MessageTypes.FIND_VEHICLE, Map.of(), snapshot -> {
+                            VehicleOffer offer = messages.readContent(snapshot, VehicleOffer.class);
+                            assertEquals(0, offer.remainingCapacity());
+                            assertEquals(1, offer.occupied().size());
+                            super.onPlanReady(plan);
+                        });
+                    });
+                });
+            });
+        }
+        @SuppressWarnings("unchecked")
+        private void rpc(String target, String type, Object payload, Consumer<ACLMessage> next) {
+            CompletableFuture<DeliveryPlan> completed = (CompletableFuture<DeliveryPlan>) getArguments()[1];
+            addBehaviour(new AclRequestBehaviour(this, new AID(target, AID.ISLOCALNAME), type, payload, 4000, reply -> {
+                try {
+                    assertEquals(ACLMessage.INFORM, reply.getPerformative());
+                    next.accept(reply);
+                } catch (Throwable failure) { completed.completeExceptionally(failure); }
+            }, reason -> completed.completeExceptionally(new IllegalStateException(reason))));
         }
     }
 
@@ -384,8 +547,8 @@ class AclIntegrationTest {
             return new AgentFactory().createAgents(getContainerController(), data);
         }
         @Override @SuppressWarnings("unchecked")
-        protected void onDraftPlanReady(DeliveryPlan plan) {
-            super.onDraftPlanReady(plan);
+        protected void onPlanReady(DeliveryPlan plan) {
+            super.onPlanReady(plan);
             ((CompletableFuture<DeliveryPlan>) getArguments()[1]).complete(plan);
         }
         @Override @SuppressWarnings("unchecked")

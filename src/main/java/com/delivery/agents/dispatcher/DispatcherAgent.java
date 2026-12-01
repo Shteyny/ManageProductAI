@@ -1,33 +1,28 @@
-
 package com.delivery.agents.dispatcher;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.communication.*;
 import com.delivery.domain.enums.AgentType;
-import com.delivery.communication.AgentReadinessBehaviour;
+import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.dto.AgentRegistrationData;
 import com.delivery.dto.InitializationData;
-import com.delivery.dto.validation.ReplanningRequest;
-import com.delivery.dto.validation.ValidationReport;
-import com.delivery.services.validation.ConstraintValidationService;
-import com.delivery.domain.model.DeliveryPlan;
+import com.delivery.dto.optimization.*;
 import com.delivery.dto.scheduling.PlanningOptions;
-import com.delivery.services.scheduling.SchedulingService;
+import com.delivery.dto.validation.*;
 import com.delivery.services.initialization.InitializationService;
+import com.delivery.services.optimization.PlanEvaluator;
+import com.delivery.services.scheduling.PlanApplicationService;
+import com.delivery.services.scheduling.SchedulingService;
+import com.delivery.services.validation.ConstraintValidationService;
+import jade.core.AID;
+import jade.lang.acl.ACLMessage;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Центральный координатор процесса доставки.
- *
- * Отвечает за инициализацию системы,
- * координацию агентов и управление процессом доставки.
- */
+/** Координация готовности, планирования, независимой проверки и применения улучшений. */
 public class DispatcherAgent extends AbstractDeliveryAgent {
-
-    private final List<AgentRegistrationData> agentRegistry =
-            new ArrayList<>();
-
+    private final List<AgentRegistrationData> agentRegistry = new ArrayList<>();
     private volatile boolean readyForPlanning;
     private volatile String initializationError;
     private volatile DeliveryPlan draftPlan;
@@ -35,33 +30,15 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     private SchedulingService schedulingService;
     private InitializationData sourceData;
     private PlanningOptions planningOptions;
+    private final OptimizationOptions optimizationOptions = OptimizationOptions.defaults();
     private volatile ReplanningRequest replanningRequest;
+    private int repairAttempts;
+    private boolean optimizationStarted;
 
-    @Override
-    protected void onStart() throws Exception {
-
+    @Override protected void onStart() throws Exception {
         planningOptions = PlanningOptions.defaults();
-        // 1. Регистрируем диспетчера в JADE DF.
         registerInDirectory(AgentType.DISPATCHER);
-
-        System.out.println(
-                "[Dispatcher] DispatcherAgent initialized."
-        );
-
-        // 2. Запускаем процесс инициализации.
-        System.out.println(
-                "[Dispatcher] Starting system initialization."
-        );
-
-        // 3. Загружаем данные и создаём остальных агентов.
         agentRegistry.addAll(initializeAgents());
-
-        System.out.println(
-                "[Dispatcher] Agent registry updated: "
-                        + agentRegistry.size()
-                        + " agents."
-        );
-
         addBehaviour(new AgentReadinessBehaviour(this, agentRegistry, 10_000,
                 this::onAgentsReady, this::onReadinessFailed));
         System.out.println("[Dispatcher] Ожидание подтверждения готовности агентов.");
@@ -70,6 +47,10 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     protected void onAgentsReady() {
         readyForPlanning = true;
         System.out.println("[Dispatcher] Все агенты готовы. Разрешено формирование расписания.");
+        startScheduling();
+    }
+
+    private void startScheduling() {
         schedulingService = new SchedulingService(this, agentRegistry);
         schedulingService.createDraftPlan(planningOptions, this::onDraftPlanReady, this::onSchedulingFailed);
     }
@@ -87,30 +68,18 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     }
 
     protected void onDraftPlanReady(DeliveryPlan plan) {
-        ValidationReport report = new ConstraintValidationService().validate(plan, sourceData, planningOptions);
-        plan.setValidationReport(report);
+        ValidationReport report = validate(plan);
+        draftPlan = plan;
         if (!report.isValid()) {
             plan.setStatus("REQUIRES_REPLANNING");
-            draftPlan = plan;
             onPlanRejected(plan, report);
             return;
         }
         replanningRequest = null;
-        draftPlan = plan;
-        System.out.println("[Validation] Жёсткие ограничения плана проверены: нарушений нет.");
-        System.out.println("[Dispatcher] Черновой план сформирован: " + plan.getStatus()
-                + ", маршрутов: " + plan.getRoutes().size() + ", заказов: " + plan.getResults().size());
-        for (var result : plan.getResults()) {
-            if (result.assignment() == null) {
-                System.out.println("[Plan] " + result.orderId() + ": не назначен — " + result.reason());
-            } else {
-                var assignment = result.assignment();
-                System.out.printf("[Plan] %s: %s → %s, %02d:%02d–%02d:%02d, окно %s%n",
-                        assignment.orderId(), assignment.vehicleId(), assignment.storeId(),
-                        assignment.startMinute() / 60, assignment.startMinute() % 60,
-                        assignment.endMinute() / 60, assignment.endMinute() % 60, assignment.timeWindowId());
-            }
-        }
+        if (!optimizationStarted) {
+            optimizationStarted = true;
+            requestOptimization(plan);
+        } else onPlanReady(plan);
     }
 
     protected void onPlanRejected(DeliveryPlan plan, ValidationReport report) {
@@ -120,34 +89,116 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             System.err.println("[Validation] " + violation.code() + " | заказ: " + violation.orderId()
                     + " | ресурс: " + violation.resourceId() + " | " + violation.message());
         }
+        if (repairAttempts >= 1) {
+            System.err.println("[Dispatcher] Повторная проверка не пройдена. Лимит переразмещений исчерпан.");
+            onPlanReady(plan);
+            return;
+        }
+        repairAttempts++;
+        new PlanApplicationService(this, agentRegistry).resetOrders(this::startScheduling, this::onSchedulingFailed);
     }
 
-    public ReplanningRequest getReplanningRequest() { return replanningRequest; }
+    private void requestOptimization(DeliveryPlan baseline) {
+        AgentRegistrationData optimizer = agentRegistry.stream().filter(r -> AgentType.OPTIMIZER.name().equals(r.getAgentType())).findFirst().orElse(null);
+        if (optimizer == null) { keepBaseline(baseline, "OPTIMIZER_UNAVAILABLE", 0, 0); return; }
+        var task = new OptimizationRequest(baseline, sourceData, planningOptions, optimizationOptions);
+        addBehaviour(new AclRequestBehaviour(this, new AID(optimizer.getLocalName(), AID.ISLOCALNAME),
+                MessageTypes.OPTIMIZE_PLAN, task, optimizationOptions.timeLimitMillis() + 5000,
+                reply -> {
+                    OptimizationResult proposed;
+                    try {
+                        if (reply.getPerformative() != ACLMessage.INFORM || !MessageTypes.OPTIMIZATION_RESULT.equals(reply.getOntology())) {
+                            throw new IllegalArgumentException("Оптимизатор не вернул предложение.");
+                        }
+                        proposed = messages.readContent(reply, OptimizationResult.class);
+                        if (proposed.plan() == null || proposed.report() == null
+                                || !validate(proposed.plan()).isValid()) throw new IllegalArgumentException("Некорректное предложение оптимизатора.");
+                    } catch (IllegalArgumentException exception) {
+                        System.err.println("[Optimizer] " + exception.getMessage());
+                        keepBaseline(baseline, "OPTIMIZER_ERROR", 0, 0);
+                        return;
+                    }
+                    considerProposal(baseline, proposed);
+                }, reason -> {
+                    System.err.println("[Optimizer] " + reason);
+                    keepBaseline(baseline, "OPTIMIZER_TIMEOUT", 0, 0);
+                }));
+    }
+
+    private void considerProposal(DeliveryPlan baseline, OptimizationResult proposed) {
+        PlanEvaluator evaluator = new PlanEvaluator();
+        PlanScore initial = evaluator.evaluate(baseline, sourceData, optimizationOptions);
+        PlanScore score = evaluator.evaluate(proposed.plan(), sourceData, optimizationOptions);
+        if (!evaluator.preservesAssignments(baseline, proposed.plan()) || score.compareTo(initial) >= 0) {
+            keepBaseline(baseline, proposed.report().stopReason(), proposed.report().candidatesEvaluated(), 0);
+            return;
+        }
+        new PlanApplicationService(this, agentRegistry).replace(proposed.plan(), baseline, planningOptions, applied -> {
+            ValidationReport report = validate(applied);
+            if (!report.isValid()) { onSchedulingFailed("Применённый план не прошёл контрольную проверку."); return; }
+            applied.setOptimizationReport(new OptimizationReport(initial, score, proposed.report().candidatesEvaluated(),
+                    proposed.report().acceptedMoves(), proposed.report().stopReason(), true));
+            draftPlan = applied;
+            onPlanReady(applied);
+        }, reason -> {
+            System.err.println("[Optimizer] Исходный план восстановлен: " + reason);
+            keepBaseline(baseline, "APPLY_FAILED_RESTORED", proposed.report().candidatesEvaluated(), 0);
+        }, this::onSchedulingFailed);
+    }
+
+    private void keepBaseline(DeliveryPlan baseline, String reason, int candidates, int accepted) {
+        PlanScore score = new PlanEvaluator().evaluate(baseline, sourceData, optimizationOptions);
+        baseline.setOptimizationReport(new OptimizationReport(score, score, candidates, accepted, reason, false));
+        draftPlan = baseline;
+        onPlanReady(baseline);
+    }
+
+    private ValidationReport validate(DeliveryPlan plan) {
+        ValidationReport report = new ConstraintValidationService().validate(plan, sourceData, planningOptions);
+        plan.setValidationReport(report);
+        return report;
+    }
+
+    /** Финальная точка: после проверок и применения/восстановления живых броней. */
+    protected void onPlanReady(DeliveryPlan plan) {
+        if ("REQUIRES_REPLANNING".equals(plan.getStatus())) return;
+        System.out.println("[Validation] Жёсткие ограничения плана проверены: нарушений нет.");
+        System.out.println("[Dispatcher] План сформирован: " + plan.getStatus()
+                + ", маршрутов: " + plan.getRoutes().size() + ", заказов: " + plan.getResults().size());
+        if (plan.getOptimizationReport() != null) {
+            var report = plan.getOptimizationReport();
+            System.out.printf("[Optimizer] Оценка %.6f → %.6f, неназначенных %d → %d, применено: %s, причина: %s%n",
+                    report.initialScore().objective(), report.finalScore().objective(),
+                    report.initialScore().unplacedOrders(), report.finalScore().unplacedOrders(), report.applied(), report.stopReason());
+        }
+        for (var result : plan.getResults()) {
+            if (result.assignment() == null) System.out.println("[Plan] " + result.orderId() + ": не назначен — " + result.reason());
+            else {
+                var a = result.assignment();
+                System.out.printf("[Plan] %s: %s → %s, %02d:%02d–%02d:%02d, окно %s%n",
+                        a.orderId(), a.vehicleId(), a.storeId(), a.startMinute() / 60, a.startMinute() % 60,
+                        a.endMinute() / 60, a.endMinute() % 60, a.timeWindowId());
+            }
+        }
+    }
 
     protected void onSchedulingFailed(String reason) {
         schedulingError = reason;
-        draftPlan = schedulingService.getCurrentPlan();
+        if (draftPlan == null) draftPlan = schedulingService.getCurrentPlan();
+        draftPlan.setStatus("FAILED");
+        draftPlan.setValidationReport(null);
         System.err.println("[Dispatcher] Ошибка планирования: " + reason);
     }
 
-    public DeliveryPlan getDraftPlan() { return draftPlan; }
-    public String getSchedulingError() { return schedulingError; }
-
     protected void onReadinessFailed(String reason) {
-        initializationError = reason;
-        readyForPlanning = false;
+        initializationError = reason; readyForPlanning = false;
         System.err.println("[Dispatcher] Инициализация не завершена: " + reason);
     }
 
-    public boolean isReadyForPlanning() {
-        return readyForPlanning;
-    }
-
-    public String getInitializationError() {
-        return initializationError;
-    }
-
-    public List<AgentRegistrationData> getAgentRegistry() {
-        return new ArrayList<>(agentRegistry);
-    }
+    public ReplanningRequest getReplanningRequest() { return replanningRequest; }
+    public DeliveryPlan getDraftPlan() { return draftPlan; }
+    public String getSchedulingError() { return schedulingError; }
+    public boolean isReadyForPlanning() { return readyForPlanning; }
+    public String getInitializationError() { return initializationError; }
+    public List<AgentRegistrationData> getAgentRegistry() { return new ArrayList<>(agentRegistry); }
 }
