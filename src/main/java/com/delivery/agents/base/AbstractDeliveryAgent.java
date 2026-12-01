@@ -3,6 +3,7 @@ package com.delivery.agents.base;
 
 import com.delivery.domain.enums.AgentType;
 import com.delivery.communication.AgentReadiness;
+import com.delivery.communication.RequestRefusedException;
 import com.delivery.communication.MessageFactory;
 import com.delivery.communication.MessageTypes;
 import com.delivery.communication.ProtocolError;
@@ -29,7 +30,7 @@ public abstract class AbstractDeliveryAgent extends Agent {
 
     private boolean registeredInDirectory = false;
     private AgentType registeredType;
-    private final MessageFactory messages = new MessageFactory();
+    protected final MessageFactory messages = new MessageFactory();
 
     @Override
     protected void setup() {
@@ -114,26 +115,51 @@ public abstract class AbstractDeliveryAgent extends Agent {
                             || request.getReplyWith() == null || request.getReplyWith().isBlank()) {
                         throw new IllegalArgumentException("Отсутствуют идентификаторы диалога/запроса.");
                     }
-                    messages.readContent(request, com.fasterxml.jackson.databind.JsonNode.class);
-                    if (!MessageTypes.READY_REQUEST.equals(request.getOntology())
-                            && !MessageTypes.PING.equals(request.getOntology())) {
-                        throw new IllegalArgumentException("Неизвестный тип запроса: " + request.getOntology());
+                    if (request.getOntology() == null || request.getOntology().isBlank()) {
+                        throw new IllegalArgumentException("Не указан тип ACL-запроса.");
                     }
+                    if (request.getReplyByDate() != null && request.getReplyByDate().getTime() < System.currentTimeMillis()) {
+                        throw new RequestRefusedException("Срок выполнения запроса истёк.");
+                    }
+                    messages.readContent(request, com.fasterxml.jackson.databind.JsonNode.class);
                     if (!registeredInDirectory) {
                         send(messages.createReply(request, ACLMessage.REFUSE, MessageTypes.ERROR,
                                 new ProtocolError("Агент не зарегистрирован в DF.")));
+                        return;
+                    }
+                    if (!MessageTypes.READY_REQUEST.equals(request.getOntology())
+                            && !MessageTypes.PING.equals(request.getOntology())) {
+                        if (!handleRequest(request)) {
+                            throw new IllegalArgumentException("Неизвестный тип запроса: " + request.getOntology());
+                        }
                         return;
                     }
                     String type = MessageTypes.READY_REQUEST.equals(request.getOntology())
                             ? MessageTypes.AGENT_READY : MessageTypes.PONG;
                     send(messages.createReply(request, ACLMessage.INFORM, type,
                             new AgentReadiness(registeredType, registeredType.getServiceType())));
+                } catch (RequestRefusedException exception) {
+                    send(messages.createReply(request, ACLMessage.REFUSE, MessageTypes.ERROR,
+                            new ProtocolError(exception.getMessage())));
                 } catch (IllegalArgumentException exception) {
                     send(messages.createReply(request, ACLMessage.NOT_UNDERSTOOD, MessageTypes.ERROR,
                             new ProtocolError(exception.getMessage())));
+                } catch (Exception exception) {
+                    exception.printStackTrace();
+                    send(messages.createReply(request, ACLMessage.FAILURE, MessageTypes.ERROR,
+                            new ProtocolError("Ошибка обработки запроса.")));
                 }
             }
         });
+    }
+
+    /** Возвращает true, если операция обработана (в том числе асинхронно). */
+    protected boolean handleRequest(ACLMessage request) throws Exception {
+        return false;
+    }
+
+    protected final void inform(ACLMessage request, String type, Object payload) {
+        send(messages.createReply(request, ACLMessage.INFORM, type, payload));
     }
 
     protected abstract void onStart() throws Exception;

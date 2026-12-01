@@ -7,6 +7,7 @@ import jade.core.Agent;
 import jade.domain.DFService;
 import jade.domain.FIPAAgentManagement.DFAgentDescription;
 import jade.domain.FIPAAgentManagement.ServiceDescription;
+import jade.domain.FIPAAgentManagement.SearchConstraints;
 import jade.domain.FIPAException;
 
 import java.util.ArrayList;
@@ -65,8 +66,9 @@ public class AgentDirectoryService {
 
         template.addServices(serviceTemplate);
 
-        DFAgentDescription[] results =
-                DFService.search(requester, template);
+        SearchConstraints constraints = new SearchConstraints();
+        constraints.setMaxResults(-1L);
+        DFAgentDescription[] results = DFService.search(requester, template, constraints);
 
         List<AID> agents = new ArrayList<>();
 

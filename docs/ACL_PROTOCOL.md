@@ -42,9 +42,32 @@ Java-сериализация объектов по сети не использ
 {"reason":"Неизвестный тип запроса: UNKNOWN_OPERATION"}
 ```
 
-Типы для планирования (`FIND_VEHICLE`, `RESERVE_TIME_WINDOW` и другие) пока
-зарезервированы. Их отправка вернёт `NOT_UNDERSTOOD`; обработчики появятся
-в следующих этапах.
+## Сообщения планирования
+
+| Запрос (`REQUEST`) | Успешный ответ (`INFORM`) | JSON-содержимое ответа |
+| --- | --- | --- |
+| `GET_ORDER` | `GET_ORDER` | `Order` |
+| `SCHEDULE_ORDER` | `ORDER_RESULT` | `OrderPlanningResult` |
+| `FIND_VEHICLE` | `FIND_VEHICLE` | `VehicleOffer` |
+| `FIND_TIME_WINDOW` | `FIND_TIME_WINDOW` | `WindowOffer` |
+| `FIND_STORE` | `FIND_STORE` | `Store` |
+| `VALIDATE_PLACEMENT` | `VALIDATE_PLACEMENT` | `ReservationKey` |
+| `RESERVE_VEHICLE` | `RESERVE_VEHICLE` | `ReservationKey` |
+| `RESERVE_TIME_WINDOW` | `RESERVE_TIME_WINDOW` | `ReservationKey` |
+| `CONFIRM_RESERVATION` | `CONFIRM_RESERVATION` | `ReservationKey` |
+| `RELEASE_RESERVATION` | `RELEASE_RESERVATION` | `ReservationKey` |
+
+Запросы `GET_ORDER` и `FIND_*` передают `{}`; `SCHEDULE_ORDER` —
+`{"serviceMinutes":30}`. Проверка магазина и резервирование передают
+`DeliveryAssignment`, подтверждение/отмена — `{"reservationId":"..."}`.
+Бизнес-отказ передаётся как `REFUSE`/`ERROR`, некорректный запрос — как
+`NOT_UNDERSTOOD`/`ERROR`, ошибка выполнения — как `FAILURE`/`ERROR`.
+Истёкший `reply-by` отклоняется до изменения ресурса.
+
+Каждый неблокирующий `AclRequestBehaviour` получает только ответы своего
+отправителя с совпадающими идентификаторами запроса и диалога. Процесс
+согласования и допущения описаны в [SCHEDULING.md](SCHEDULING.md).
+Сообщения оптимизации пока остаются зарезервированными.
 
 ## Готовность системы
 
@@ -58,7 +81,7 @@ Java-сериализация объектов по сети не использ
    тип агента и сервис из ожидаемого реестра.
 5. Повторные, чужие и устаревшие ответы не подтверждают готовность.
 6. После ответов всех агентов вызывается `onAgentsReady()` и устанавливается
-   `isReadyForPlanning()`. Сюда будет подключено планирование на этапе 5.
+   `isReadyForPlanning()`. Затем автоматически запускается черновое планирование.
 7. Отказ (`REFUSE`, `FAILURE`, `NOT_UNDERSTOOD`), некорректный связанный ответ
    или тайм-аут закрывают переход к планированию. Причина доступна через
    `getInitializationError()` и журнал диспетчера. При тайм-ауте перечисляются
@@ -70,8 +93,8 @@ Java-сериализация объектов по сети не использ
 
 ## Проверенные сценарии
 
-`mvn clean test`: 14 тестов без ошибок, включая 11 интеграционных сценариев
-JADE, 2 модульных теста сообщений и существующий тест целевой функции.
+`mvn clean test`: 39 тестов без ошибок, включая 28 интеграционных сценариев
+JADE, 8 тестов подбора/резервирования, 2 модульных теста сообщений и тест целевой функции.
 Проверены реальный Dispatcher → пять агентов → Dispatcher, поиск всех пяти
 типов сервисов в DF, PING/PONG, некорректные запросы, молчание, отказы,
 повреждённый JSON, неверный тип агента, повторный ответ, чужой отправитель,

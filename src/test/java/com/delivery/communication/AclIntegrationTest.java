@@ -2,6 +2,13 @@ package com.delivery.communication;
 
 import com.delivery.agents.dispatcher.DispatcherAgent;
 import com.delivery.agents.vehicle.VehicleAgent;
+import com.delivery.agents.timewindow.TimeWindowAgent;
+import com.delivery.domain.model.*;
+import com.delivery.domain.model.Order;
+import com.delivery.dto.InitializationData;
+import com.delivery.dto.scheduling.*;
+import com.delivery.domain.enums.OrderStatus;
+import com.delivery.infrastructure.jade.AgentFactory;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.AgentRegistrationData;
@@ -147,6 +154,7 @@ class AclIntegrationTest {
         for (Consumer<ACLMessage> mutation : List.<Consumer<ACLMessage>>of(
                 message -> message.setContent("{broken"),
                 message -> message.setReplyWith(null),
+                message -> message.setOntology(null),
                 message -> message.setLanguage("text/plain"))) {
             ACLMessage error = request(target, MessageTypes.PING, mutation);
             assertEquals(ACLMessage.NOT_UNDERSTOOD, error.getPerformative());
@@ -154,7 +162,226 @@ class AclIntegrationTest {
         }
         assertEquals(ACLMessage.NOT_UNDERSTOOD,
                 request(target, "UNKNOWN_OPERATION", message -> {}).getPerformative());
+        assertEquals(ACLMessage.REFUSE, request(target, MessageTypes.PING,
+                message -> message.setReplyByDate(new java.util.Date(System.currentTimeMillis() - 10_000))).getPerformative());
         assertEquals(ACLMessage.INFORM, request(target, MessageTypes.PING, message -> {}).getPerformative());
+    }
+
+    @Test
+    void buildsChronologicalRouteAndHonorsOrderPriority() throws Exception {
+        InitializationData data = dataset(10, "09:00", "11:00");
+        data.setOrders(List.of(order("LOW", 4, 1, "S"), order("HIGH", 6, 9, "S")));
+        DeliveryPlan plan = schedule(data);
+        assertEquals("DRAFT", plan.getStatus());
+        assertEquals(List.of("HIGH", "LOW"), plan.getResults().stream().map(OrderPlanningResult::orderId).toList());
+        assertEquals(1, plan.getRoutes().size());
+        var stops = plan.getRoutes().get(0).getStops();
+        assertEquals(List.of(1, 2), stops.stream().map(RouteStop::sequence).toList());
+        assertEquals(List.of(540, 570), stops.stream().map(s -> s.assignment().startMinute()).toList());
+        assertEquals(10, stops.stream().mapToInt(s -> s.assignment().quantity()).sum());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"capacity", "window"})
+    void capacityAndWindowExhaustionProduceExplicitUnplacedResults(String limit) throws Exception {
+        InitializationData data = dataset("capacity".equals(limit) ? 7 : 100,
+                "09:00", "capacity".equals(limit) ? "11:00" : "09:30");
+        data.setOrders(List.of(order("A", 6, 5, "S"), order("B", 2, 1, "S")));
+        DeliveryPlan plan = schedule(data);
+        assertEquals("PARTIAL", plan.getStatus());
+        assertEquals(OrderStatus.ASSIGNED, plan.getResults().get(0).status());
+        assertEquals(OrderStatus.UNPLACED, plan.getResults().get(1).status());
+        assertNotNull(plan.getResults().get(1).reason());
+        assertEquals(1, plan.getRoutes().get(0).getStops().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"no-vehicle", "unavailable", "no-window", "wrong-store", "short-window", "missing-store"})
+    void impossibleAssignmentsAreReportedWithoutInventingRoutes(String scenario) throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        switch (scenario) {
+            case "no-vehicle" -> data.setVehicles(List.of());
+            case "unavailable" -> data.getVehicles().get(0).setAvailable(false);
+            case "no-window" -> data.setTimeWindows(List.of());
+            case "wrong-store" -> data.getTimeWindows().get(0).setStoreId("OTHER");
+            case "short-window" -> data.getTimeWindows().get(0).setEnd("09:15");
+            case "missing-store" -> data.setStores(List.of());
+        }
+        DeliveryPlan plan = schedule(data);
+        assertEquals("UNPLACED", plan.getStatus());
+        assertTrue(plan.getRoutes().isEmpty());
+        assertEquals(OrderStatus.UNPLACED, plan.getResults().get(0).status());
+        assertNotNull(plan.getResults().get(0).reason());
+    }
+
+    @Test
+    void emptyDatasetProducesEmptyDraft() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        data.setOrders(List.of());
+        DeliveryPlan plan = schedule(data);
+        assertEquals("DRAFT", plan.getStatus());
+        assertTrue(plan.getResults().isEmpty());
+        assertTrue(plan.getRoutes().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"refuse", "drop-confirm"})
+    void rollsBackReservationAfterRefusalOrTimeoutAndUsesAlternativeWindow(String mode) throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        data.getTimeWindows().get(0).setId("B");
+        TimeWindow rejected = window("A", "S", "09:00", "10:00");
+        agents.add("window-refuser");
+        container.createNewAgent("window-refuser", RefusingWindow.class.getName(), new Object[]{rejected, mode}).start();
+        assertEquals("READY", barrier(List.of(new AgentRegistrationData("window-refuser", "TIME_WINDOW",
+                AgentType.TIME_WINDOW.getServiceType())), 3000).get(5, TimeUnit.SECONDS));
+        DeliveryPlan plan = schedule(data);
+        assertEquals("DRAFT", plan.getStatus());
+        assertEquals("B", plan.getResults().get(0).assignment().timeWindowId());
+        // Вместимость равна заказу: B невозможно без освобождения удержанной/подтверждённой брони A.
+        assertEquals(1, plan.getRoutes().get(0).getStops().size());
+    }
+
+    @Test
+    void findsResourceBeyondFirstTenDfResults() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        List<Vehicle> vehicles = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            Vehicle vehicle = new Vehicle();
+            vehicle.setId("V" + i); vehicle.setCapacity(10); vehicle.setAvailable(i == 11);
+            vehicles.add(vehicle);
+        }
+        data.setVehicles(vehicles);
+        DeliveryPlan plan = schedule(data);
+        assertEquals("V11", plan.getResults().get(0).assignment().vehicleId());
+    }
+
+    @Test
+    void uncertainRollbackFailsPlanningInsteadOfReportingUnplacedSuccess() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        data.getTimeWindows().get(0).setId("B");
+        start("window-refuser", RefusingWindow.class, window("A", "S", "09:00", "10:00"), "drop-release");
+        assertEquals("READY", barrier(List.of(new AgentRegistrationData("window-refuser", "TIME_WINDOW",
+                AgentType.TIME_WINDOW.getServiceType())), 3000).get(5, TimeUnit.SECONDS));
+        var exception = assertThrows(java.util.concurrent.ExecutionException.class, () -> schedule(data));
+        assertTrue(exception.getCause().getMessage().contains("откат"), exception.toString());
+    }
+
+    @Test
+    void repeatedPlanningReturnsSameConfirmedAssignment() throws Exception {
+        DeliveryPlan plan = schedule(dataset(10, "09:00", "10:00"));
+        CompletableFuture<ACLMessage> response = new CompletableFuture<>();
+        start(unique(), RequestAgent.class, "order-O", MessageTypes.SCHEDULE_ORDER,
+                (Consumer<ACLMessage>) message -> {}, response, new PlanningOptions(30));
+        ACLMessage reply = response.get(5, TimeUnit.SECONDS);
+        assertEquals(ACLMessage.INFORM, reply.getPerformative());
+        assertEquals(plan.getResults().get(0), MESSAGES.readContent(reply, OrderPlanningResult.class));
+        CompletableFuture<ACLMessage> changed = new CompletableFuture<>();
+        start(unique(), RequestAgent.class, "order-O", MessageTypes.SCHEDULE_ORDER,
+                (Consumer<ACLMessage>) message -> {}, changed, new PlanningOptions(15));
+        assertEquals(ACLMessage.REFUSE, changed.get(5, TimeUnit.SECONDS).getPerformative());
+    }
+
+    @Test
+    void concurrentRequestsCannotOverbookVehicle() throws Exception {
+        Vehicle vehicle = new Vehicle(); vehicle.setId("V"); vehicle.setCapacity(10); vehicle.setAvailable(true);
+        String target = unique();
+        start(target, VehicleAgent.class, vehicle);
+        List<CompletableFuture<ACLMessage>> responses = new ArrayList<>();
+        for (String id : List.of("a", "b")) {
+            CompletableFuture<ACLMessage> response = new CompletableFuture<>();
+            responses.add(response);
+            start(unique(), RequestAgent.class, target, MessageTypes.RESERVE_VEHICLE,
+                    (Consumer<ACLMessage>) message -> {}, response,
+                    new DeliveryAssignment(id, id, "S", "V", "TW", 6, 540, 570));
+        }
+        List<Integer> performatives = new ArrayList<>();
+        for (var response : responses) performatives.add(response.get(5, TimeUnit.SECONDS).getPerformative());
+        assertEquals(1, performatives.stream().filter(p -> p == ACLMessage.INFORM).count());
+        assertEquals(1, performatives.stream().filter(p -> p == ACLMessage.REFUSE).count());
+    }
+
+    @Test
+    void demoJsonBuildsDraftPlanThroughActualInitializationService() throws Exception {
+        agents.addAll(List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), JsonPlanningDispatcher.class, completed);
+        DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+        assertEquals("DRAFT", plan.getStatus());
+        assertEquals("O001", plan.getResults().get(0).orderId());
+        assertEquals("V001", plan.getRoutes().get(0).getVehicleId());
+        assertEquals(540, plan.getResults().get(0).assignment().startMinute());
+        assertEquals(570, plan.getResults().get(0).assignment().endMinute());
+    }
+
+    public static class JsonPlanningDispatcher extends DispatcherAgent {
+        @Override @SuppressWarnings("unchecked")
+        protected void onDraftPlanReady(DeliveryPlan plan) {
+            super.onDraftPlanReady(plan);
+            ((CompletableFuture<DeliveryPlan>) getArguments()[0]).complete(plan);
+        }
+    }
+
+    private InitializationData dataset(double capacity, String start, String end) {
+        InitializationData data = new InitializationData();
+        Store store = new Store(); store.setId("S"); store.setName("Магазин");
+        Vehicle vehicle = new Vehicle(); vehicle.setId("V"); vehicle.setCapacity(capacity); vehicle.setAvailable(true);
+        data.setStores(List.of(store)); data.setVehicles(List.of(vehicle));
+        data.setTimeWindows(List.of(window("TW", "S", start, end)));
+        data.setOrders(List.of(order("O", 10, 1, "S")));
+        return data;
+    }
+
+    private Order order(String id, int quantity, int priority, String storeId) {
+        Order order = new Order(); order.setId(id); order.setQuantity(quantity); order.setPriority(priority); order.setStoreId(storeId);
+        return order;
+    }
+
+    private TimeWindow window(String id, String storeId, String start, String end) {
+        TimeWindow window = new TimeWindow(); window.setId(id); window.setStoreId(storeId); window.setStart(start); window.setEnd(end);
+        return window;
+    }
+
+    private DeliveryPlan schedule(InitializationData data) throws Exception {
+        for (Store store : data.getStores()) agents.add("store-" + store.getId());
+        for (Order order : data.getOrders()) agents.add("order-" + order.getId());
+        for (Vehicle vehicle : data.getVehicles()) agents.add("vehicle-" + vehicle.getId());
+        for (TimeWindow window : data.getTimeWindows()) agents.add("time-window-" + window.getId());
+        agents.add("optimizer-main");
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        start(unique(), PlanningDispatcher.class, data, completed);
+        return completed.get(20, TimeUnit.SECONDS);
+    }
+
+    public static class PlanningDispatcher extends DispatcherAgent {
+        @Override protected List<AgentRegistrationData> initializeAgents() throws Exception {
+            return new AgentFactory().createAgents(getContainerController(), (InitializationData) getArguments()[0]);
+        }
+        @Override @SuppressWarnings("unchecked")
+        protected void onDraftPlanReady(DeliveryPlan plan) {
+            super.onDraftPlanReady(plan);
+            ((CompletableFuture<DeliveryPlan>) getArguments()[1]).complete(plan);
+        }
+        @Override @SuppressWarnings("unchecked")
+        protected void onSchedulingFailed(String reason) {
+            super.onSchedulingFailed(reason);
+            ((CompletableFuture<DeliveryPlan>) getArguments()[1]).completeExceptionally(new IllegalStateException(reason));
+        }
+    }
+
+    public static class RefusingWindow extends TimeWindowAgent {
+        @Override protected boolean handleRequest(ACLMessage request) {
+            String mode = (String) getArguments()[1];
+            if ("refuse".equals(mode) && MessageTypes.RESERVE_TIME_WINDOW.equals(request.getOntology())) {
+                throw new RequestRefusedException("Проверяем отказ резервирования.");
+            }
+            if (!"refuse".equals(mode) && MessageTypes.CONFIRM_RESERVATION.equals(request.getOntology())) {
+                return true; // Потерян ответ: автомобиль уже подтвердил бронь, окно ещё удерживается.
+            }
+            if ("drop-release".equals(mode) && MessageTypes.RELEASE_RESERVATION.equals(request.getOntology())) {
+                return true;
+            }
+            return super.handleRequest(request);
+        }
     }
 
     private ACLMessage request(String target, String type, Consumer<ACLMessage> mutation) throws Exception {
@@ -283,7 +510,7 @@ class AclIntegrationTest {
         @SuppressWarnings("unchecked")
         protected void setup() {
             ACLMessage request = MESSAGES.createRequest(new AID((String) getArguments()[0], AID.ISLOCALNAME),
-                    (String) getArguments()[1], Map.of(), 3000);
+                    (String) getArguments()[1], getArguments().length > 4 ? getArguments()[4] : Map.of(), 3000);
             ((Consumer<ACLMessage>) getArguments()[2]).accept(request);
             CompletableFuture<ACLMessage> result = (CompletableFuture<ACLMessage>) getArguments()[3];
             send(request);

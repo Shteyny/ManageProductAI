@@ -1,17 +1,43 @@
 @startuml
-title Диаграмма 2. Формирование расписания доставки
+title Формирование чернового расписания после готовности всех агентов
 participant "Диспетчер доставки" as Dispatcher
-participant "Агенты заказов" as Orders
-participant "Агенты автомобилей" as Vehicles
-participant "Агенты временных окон" as Windows
-participant "Агенты магазинов" as Stores
-Dispatcher -> Orders: Запустить донастройку
-Orders -> Vehicles: Найти подходящий автомобиль
-Vehicles --> Orders: Варианты транспорта
-Orders -> Windows: Найти временное окно
-Windows --> Orders: Доступные окна
-Orders -> Stores: Проверить ограничения магазина
-Stores --> Orders: Ограничения и интервалы
-Orders --> Dispatcher: Передать параметры заказа
-Dispatcher -> Dispatcher: Собрать черновой план
+participant "Агент заказа" as Order
+participant "Агент автомобиля" as Vehicle
+participant "Агент временного окна" as Window
+participant "Агент магазина" as Store
+Dispatcher -> Order: GET_ORDER
+Order --> Dispatcher: Данные заказа
+Dispatcher -> Dispatcher: Сортировка по приоритету и ID
+loop Последовательно для каждого заказа
+    Dispatcher -> Order: SCHEDULE_ORDER(serviceMinutes)
+    Order -> Order: Поиск ресурсов через DF
+    Order -> Vehicle: FIND_VEHICLE
+    Vehicle --> Order: Вместимость и занятые интервалы
+    Order -> Window: FIND_TIME_WINDOW
+    Window --> Order: Границы, магазин и занятые интервалы
+    Order -> Store: FIND_STORE
+    Store --> Order: Данные магазина
+    loop Варианты до успешного назначения
+        Order -> Store: VALIDATE_PLACEMENT
+        Store --> Order: Подтверждение принадлежности магазину
+        Order -> Vehicle: RESERVE_VEHICLE
+        Vehicle --> Order: Предварительная бронь
+        Order -> Window: RESERVE_TIME_WINDOW
+        alt Оба ресурса согласны
+            Window --> Order: Предварительная бронь
+            Order -> Vehicle: CONFIRM_RESERVATION
+            Vehicle --> Order: Подтверждено
+            Order -> Window: CONFIRM_RESERVATION
+            Window --> Order: Подтверждено
+        else Отказ или тайм-аут любого шага бронирования
+            Order -> Vehicle: RELEASE_RESERVATION
+            Vehicle --> Order: Отменено
+            Order -> Window: RELEASE_RESERVATION
+            Window --> Order: Отменено
+        end
+    end
+    Order --> Dispatcher: ORDER_RESULT: ASSIGNED / UNPLACED
+или FAILURE при неподтверждённом откате
+end
+Dispatcher -> Dispatcher: Группировка по автомобилю, порядок остановок, DeliveryPlan
 @enduml

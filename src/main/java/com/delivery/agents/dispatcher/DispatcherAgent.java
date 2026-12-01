@@ -5,6 +5,9 @@ import com.delivery.agents.base.AbstractDeliveryAgent;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.communication.AgentReadinessBehaviour;
 import com.delivery.dto.AgentRegistrationData;
+import com.delivery.domain.model.DeliveryPlan;
+import com.delivery.dto.scheduling.PlanningOptions;
+import com.delivery.services.scheduling.SchedulingService;
 import com.delivery.services.initialization.InitializationService;
 
 import java.util.ArrayList;
@@ -23,6 +26,9 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     private volatile boolean readyForPlanning;
     private volatile String initializationError;
+    private volatile DeliveryPlan draftPlan;
+    private volatile String schedulingError;
+    private SchedulingService schedulingService;
 
     @Override
     protected void onStart() throws Exception {
@@ -39,13 +45,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                 "[Dispatcher] Starting system initialization."
         );
 
-        InitializationService initializationService =
-                new InitializationService(getContainerController());
-
         // 3. Загружаем данные и создаём остальных агентов.
-        agentRegistry.addAll(
-                initializationService.initialize()
-        );
+        agentRegistry.addAll(initializeAgents());
 
         System.out.println(
                 "[Dispatcher] Agent registry updated: "
@@ -61,8 +62,39 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     protected void onAgentsReady() {
         readyForPlanning = true;
         System.out.println("[Dispatcher] Все агенты готовы. Разрешено формирование расписания.");
-        // Планирование будет подключено на этапе 5 после прохождения этого барьера.
+        schedulingService = new SchedulingService(this, agentRegistry);
+        schedulingService.createDraftPlan(PlanningOptions.defaults(), this::onDraftPlanReady, this::onSchedulingFailed);
     }
+
+    protected List<AgentRegistrationData> initializeAgents() throws Exception {
+        return new InitializationService(getContainerController()).initialize();
+    }
+
+    protected void onDraftPlanReady(DeliveryPlan plan) {
+        draftPlan = plan;
+        System.out.println("[Dispatcher] Черновой план сформирован: " + plan.getStatus()
+                + ", маршрутов: " + plan.getRoutes().size() + ", заказов: " + plan.getResults().size());
+        for (var result : plan.getResults()) {
+            if (result.assignment() == null) {
+                System.out.println("[Plan] " + result.orderId() + ": не назначен — " + result.reason());
+            } else {
+                var assignment = result.assignment();
+                System.out.printf("[Plan] %s: %s → %s, %02d:%02d–%02d:%02d, окно %s%n",
+                        assignment.orderId(), assignment.vehicleId(), assignment.storeId(),
+                        assignment.startMinute() / 60, assignment.startMinute() % 60,
+                        assignment.endMinute() / 60, assignment.endMinute() % 60, assignment.timeWindowId());
+            }
+        }
+    }
+
+    protected void onSchedulingFailed(String reason) {
+        schedulingError = reason;
+        draftPlan = schedulingService.getCurrentPlan();
+        System.err.println("[Dispatcher] Ошибка планирования: " + reason);
+    }
+
+    public DeliveryPlan getDraftPlan() { return draftPlan; }
+    public String getSchedulingError() { return schedulingError; }
 
     protected void onReadinessFailed(String reason) {
         initializationError = reason;

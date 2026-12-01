@@ -3,6 +3,11 @@ package com.delivery.agents.store;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
 import com.delivery.domain.enums.AgentType;
+import com.delivery.communication.MessageTypes;
+import com.delivery.communication.RequestRefusedException;
+import com.delivery.domain.model.DeliveryAssignment;
+import com.delivery.dto.scheduling.*;
+import jade.lang.acl.ACLMessage;
 import com.delivery.domain.model.Store;
 
 /**
@@ -25,6 +30,22 @@ public class StoreAgent extends AbstractDeliveryAgent {
                         + store.getName()
                         + " | ID: " + store.getId()
         );
+    }
+
+    @Override
+    protected boolean handleRequest(ACLMessage request) {
+        switch (request.getOntology()) {
+            case MessageTypes.FIND_STORE -> inform(request, request.getOntology(), store);
+            case MessageTypes.VALIDATE_PLACEMENT -> {
+                DeliveryAssignment assignment = messages.readContent(request, DeliveryAssignment.class);
+                if (!store.getId().equals(assignment.storeId())) {
+                    throw new RequestRefusedException("Заказ предназначен другому магазину.");
+                }
+                inform(request, request.getOntology(), new ReservationKey(assignment.reservationId()));
+            }
+            default -> { return false; }
+        }
+        return true;
     }
 
     public Store getStore() {
