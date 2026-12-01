@@ -6,6 +6,9 @@ import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.dto.AgentRegistrationData;
 import com.delivery.dto.InitializationData;
+import com.delivery.dto.export.ReportSnapshot;
+import com.delivery.io.ReportService;
+import java.nio.file.Path;
 import com.delivery.dto.optimization.*;
 import com.delivery.dto.scheduling.PlanningOptions;
 import com.delivery.dto.validation.*;
@@ -34,6 +37,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     private volatile ReplanningRequest replanningRequest;
     private int repairAttempts;
     private boolean optimizationStarted;
+    private volatile Path exportedReportDirectory;
+    private volatile String exportError;
 
     @Override protected void onStart() throws Exception {
         planningOptions = PlanningOptions.defaults();
@@ -161,6 +166,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     /** Финальная точка: после проверок и применения/восстановления живых броней. */
     protected void onPlanReady(DeliveryPlan plan) {
+        saveReport(plan);
         if ("REQUIRES_REPLANNING".equals(plan.getStatus())) return;
         System.out.println("[Validation] Жёсткие ограничения плана проверены: нарушений нет.");
         System.out.println("[Dispatcher] План сформирован: " + plan.getStatus()
@@ -188,7 +194,28 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         draftPlan.setStatus("FAILED");
         draftPlan.setValidationReport(null);
         System.err.println("[Dispatcher] Ошибка планирования: " + reason);
+        saveReport(draftPlan);
     }
+
+    protected Path getReportOutputDirectory() {
+        return Path.of(System.getProperty("delivery.outputDir", "data/output"));
+    }
+
+    private void saveReport(DeliveryPlan plan) {
+        try {
+            exportedReportDirectory = new ReportService().save(new ReportSnapshot(1, plan, sourceData,
+                    planningOptions, optimizationOptions, schedulingError), getReportOutputDirectory());
+            exportError = null;
+            System.out.println("[Export] Отчёт сохранён: " + exportedReportDirectory);
+        } catch (Exception exception) {
+            exportedReportDirectory = null;
+            exportError = "Не удалось сохранить отчёт: " + exception.getMessage();
+            System.err.println("[Export] " + exportError);
+        }
+    }
+
+    public Path getExportedReportDirectory() { return exportedReportDirectory; }
+    public String getExportError() { return exportError; }
 
     protected void onReadinessFailed(String reason) {
         initializationError = reason; readyForPlanning = false;

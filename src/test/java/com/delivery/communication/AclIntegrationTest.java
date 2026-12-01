@@ -41,11 +41,16 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Настоящий JADE-контейнер, реальные ACL-очереди и DF; без подмены транспорта. */
 class AclIntegrationTest {
     private static AgentContainer container;
+    private static java.nio.file.Path reportRoot;
+    private static String previousOutputDirectory;
     private final List<String> agents = new ArrayList<>();
     private static final MessageFactory MESSAGES = new MessageFactory();
 
     @BeforeAll
     static void startPlatform() throws Exception {
+        reportRoot = java.nio.file.Files.createTempDirectory("delivery-report-test-");
+        previousOutputDirectory = System.getProperty("delivery.outputDir");
+        System.setProperty("delivery.outputDir", reportRoot.toString());
         Runtime.instance().setCloseVM(false);
         int port;
         try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
@@ -88,6 +93,11 @@ class AclIntegrationTest {
             container.kill();
         }
         Runtime.instance().shutDown();
+        if (previousOutputDirectory == null) System.clearProperty("delivery.outputDir");
+        else System.setProperty("delivery.outputDir", previousOutputDirectory);
+        if (reportRoot != null) try (var paths = java.nio.file.Files.walk(reportRoot)) {
+            for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(path);
+        }
     }
 
     @Test
@@ -304,7 +314,8 @@ class AclIntegrationTest {
     void demoJsonBuildsDraftPlanThroughActualInitializationService() throws Exception {
         agents.addAll(List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001", "optimizer-main"));
         CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
-        start(unique(), JsonPlanningDispatcher.class, completed);
+        CompletableFuture<java.nio.file.Path> reportSaved = new CompletableFuture<>();
+        start(unique(), JsonPlanningDispatcher.class, completed, reportSaved);
         DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
         assertEquals("DRAFT", plan.getStatus());
         assertTrue(plan.getValidationReport().isValid());
@@ -312,12 +323,30 @@ class AclIntegrationTest {
         assertEquals("V001", plan.getRoutes().get(0).getVehicleId());
         assertEquals(540, plan.getResults().get(0).assignment().startMinute());
         assertEquals(570, plan.getResults().get(0).assignment().endMinute());
+        java.nio.file.Path report = reportSaved.get(5, TimeUnit.SECONDS);
+        assertNotNull(report);
+        var snapshot = new com.fasterxml.jackson.databind.ObjectMapper().readValue(report.resolve("plan.json").toFile(),
+                com.delivery.dto.export.ReportSnapshot.class);
+        assertEquals(plan.getResults(), snapshot.plan().getResults());
+        try (var workbook = org.apache.poi.ss.usermodel.WorkbookFactory.create(report.resolve("delivery-plan.xlsx").toFile())) {
+            assertEquals("O001", workbook.getSheet("Назначения").getRow(4).getCell(0).getStringCellValue());
+            assertEquals(15, workbook.getSheet("Назначения").getRow(4).getCell(6).getNumericCellValue());
+        }
+        String sampleDirectory = System.getProperty("delivery.sampleOutput");
+        if (sampleDirectory != null) {
+            java.nio.file.Path sample = java.nio.file.Path.of(sampleDirectory);
+            java.nio.file.Files.createDirectories(sample);
+            try (var files = java.nio.file.Files.list(report)) {
+                for (var file : files.toList()) java.nio.file.Files.copy(file, sample.resolve(file.getFileName()));
+            }
+        }
     }
 
     public static class JsonPlanningDispatcher extends DispatcherAgent {
         @Override @SuppressWarnings("unchecked")
         protected void onPlanReady(DeliveryPlan plan) {
             super.onPlanReady(plan);
+            if (getArguments().length > 1) ((CompletableFuture<java.nio.file.Path>) getArguments()[1]).complete(getExportedReportDirectory());
             ((CompletableFuture<DeliveryPlan>) getArguments()[0]).complete(plan);
         }
     }
@@ -503,6 +532,31 @@ class AclIntegrationTest {
                     next.accept(reply);
                 } catch (Throwable failure) { completed.completeExceptionally(failure); }
             }, reason -> completed.completeExceptionally(new IllegalStateException(reason))));
+        }
+    }
+
+    @Test
+    void failedExportLeavesComputedPlanAvailableWithSeparateExportError() throws Exception {
+        InitializationData data = dataset(10, "09:00", "10:00");
+        agents.addAll(List.of("store-S", "order-O", "vehicle-V", "time-window-TW", "optimizer-main"));
+        CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+        CompletableFuture<Boolean> exportFailed = new CompletableFuture<>();
+        start(unique(), BlockedReportDispatcher.class, data, completed, exportFailed);
+        DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+        assertEquals("DRAFT", plan.getStatus());
+        assertTrue(plan.getValidationReport().isValid());
+        assertTrue(exportFailed.get(5, TimeUnit.SECONDS));
+    }
+
+    public static class BlockedReportDispatcher extends PlanningDispatcher {
+        @Override protected java.nio.file.Path getReportOutputDirectory() {
+            return java.nio.file.Path.of("data/input/delivery-data.json"); // Файл не может быть каталогом отчёта.
+        }
+        @Override @SuppressWarnings("unchecked")
+        protected void onPlanReady(DeliveryPlan plan) {
+            super.onPlanReady(plan);
+            ((CompletableFuture<Boolean>) getArguments()[2]).complete(
+                    getExportError() != null && getExportedReportDirectory() == null);
         }
     }
 
