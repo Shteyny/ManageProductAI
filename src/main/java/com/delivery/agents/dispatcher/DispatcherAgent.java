@@ -43,7 +43,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     @Override protected void onStart() throws Exception {
         planningOptions = PlanningOptions.defaults();
         registerInDirectory(AgentType.DISPATCHER);
-        agentRegistry.addAll(initializeAgents());
+        try { agentRegistry.addAll(initializeAgents()); }
+        catch (Exception exception) { initializationError = exception.getMessage(); throw exception; }
         addBehaviour(new AgentReadinessBehaviour(this, agentRegistry, 10_000,
                 this::onAgentsReady, this::onReadinessFailed));
         System.out.println("[Dispatcher] Ожидание подтверждения готовности агентов.");

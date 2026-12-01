@@ -11,6 +11,7 @@ import jade.core.behaviours.CyclicBehaviour;
 import jade.lang.acl.ACLMessage;
 import jade.lang.acl.MessageTemplate;
 import com.delivery.infrastructure.jade.AgentDirectoryService;
+import com.delivery.infrastructure.jade.AgentBatchControl;
 import jade.core.AID;
 import jade.core.Agent;
 import jade.domain.FIPAException;
@@ -29,11 +30,13 @@ public abstract class AbstractDeliveryAgent extends Agent {
             new AgentDirectoryService();
 
     private boolean registeredInDirectory = false;
+    private boolean directoryRegistrationAttempted;
     private AgentType registeredType;
     protected final MessageFactory messages = new MessageFactory();
 
     @Override
     protected void setup() {
+        if (isBatchCancelled()) { doDelete(); return; }
         System.out.println("[JADE] Agent started: " + getLocalName());
 
         try {
@@ -84,9 +87,17 @@ public abstract class AbstractDeliveryAgent extends Agent {
 
     protected final void registerInDirectory(AgentType type)
             throws FIPAException {
+        if (isBatchCancelled()) throw new IllegalStateException("Запуск группы агентов отменён.");
+        directoryRegistrationAttempted = true;
         directoryService.register(this, type);
         registeredInDirectory = true;
         registeredType = type;
+    }
+
+    private boolean isBatchCancelled() {
+        Object[] arguments = getArguments();
+        return arguments != null && arguments.length > 0
+                && arguments[arguments.length - 1] instanceof AgentBatchControl batch && batch.isCancelled();
     }
 
     protected final List<AID> findAgents(AgentType type)
@@ -166,7 +177,8 @@ public abstract class AbstractDeliveryAgent extends Agent {
 
     @Override
     protected void takeDown() {
-        if (registeredInDirectory) {
+        // DF мог принять регистрацию до прерывания ожидания её ответа.
+        if (directoryRegistrationAttempted) {
             try {
                 directoryService.deregister(this);
             } catch (FIPAException exception) {

@@ -560,6 +560,90 @@ class AclIntegrationTest {
         }
     }
 
+    @Test
+    void runsExcelInputThroughInitializationPlanningAndExport() throws Exception {
+        agents.addAll(List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001", "optimizer-main"));
+        String previous = System.getProperty("delivery.input");
+        try {
+            System.setProperty("delivery.input", "data/input/delivery-data.xlsx");
+            CompletableFuture<DeliveryPlan> completed = new CompletableFuture<>();
+            start(unique(), JsonPlanningDispatcher.class, completed);
+            DeliveryPlan plan = completed.get(20, TimeUnit.SECONDS);
+            assertEquals("DRAFT", plan.getStatus());
+            assertTrue(plan.getValidationReport().isValid());
+            assertEquals("O001", plan.getResults().get(0).orderId());
+            assertEquals(15, plan.getResults().get(0).assignment().quantity());
+        } finally {
+            if (previous == null) System.clearProperty("delivery.input"); else System.setProperty("delivery.input", previous);
+        }
+    }
+
+    @Test
+    void invalidInputStopsBeforeAnyDomainAgentIsCreated() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(java.nio.file.Path.of("data/input/delivery-data.json").toFile());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.withArray("orders").get(0)).put("storeId", "MISSING");
+        var path = reportRoot.resolve("invalid-input.json"); mapper.writeValue(path.toFile(), root);
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        start(unique(), InvalidInitializationProbe.class, path, result);
+        assertTrue(result.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void partialAgentCreationFailureRollsBackOnlyNewAgents() throws Exception {
+        start("optimizer-main", FaultAgent.class, "silent"); // Чужое имя блокирует последний шаг фабрики.
+        for (String name : List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001")) agents.add(name);
+        CompletableFuture<Boolean> failed = new CompletableFuture<>();
+        start(unique(), FailingBatchProbe.class, failed);
+        assertTrue(failed.get(10, TimeUnit.SECONDS));
+        for (String name : List.of("store-S001", "order-O001", "vehicle-V001", "time-window-TW001")) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try { container.getAgent(name); }
+                catch (jade.wrapper.ControllerException removed) { break; }
+                assertTrue(System.nanoTime() < deadline, "Остался агент неудачной попытки: " + name);
+                Thread.sleep(10);
+            }
+        }
+        assertNotNull(container.getAgent("optimizer-main"));
+        CompletableFuture<List<Integer>> discovered = new CompletableFuture<>();
+        start(unique(), DirectoryProbe.class, discovered);
+        assertEquals(List.of(0, 0, 0, 0, 0), discovered.get(5, TimeUnit.SECONDS));
+    }
+
+    public static class InvalidInitializationProbe extends Agent {
+        @Override @SuppressWarnings("unchecked") protected void setup() {
+            CompletableFuture<Boolean> result = (CompletableFuture<Boolean>) getArguments()[1];
+            try {
+                new com.delivery.services.initialization.InitializationService(getContainerController())
+                        .initialize((java.nio.file.Path) getArguments()[0]);
+                result.complete(false);
+            } catch (com.delivery.io.InputValidationException exception) {
+                try {
+                    boolean empty = true;
+                    for (AgentType type : List.of(AgentType.STORE, AgentType.ORDER, AgentType.VEHICLE, AgentType.TIME_WINDOW, AgentType.OPTIMIZER)) {
+                        empty &= new AgentDirectoryService().search(this, type).isEmpty();
+                    }
+                    result.complete(empty && exception.getIssues().stream().anyMatch(i -> i.code().equals("UNKNOWN_STORE")));
+                } catch (Exception failure) { result.completeExceptionally(failure); }
+            } catch (Exception failure) { result.completeExceptionally(failure); }
+            doDelete();
+        }
+    }
+
+    public static class FailingBatchProbe extends Agent {
+        @Override @SuppressWarnings("unchecked") protected void setup() {
+            CompletableFuture<Boolean> result = (CompletableFuture<Boolean>) getArguments()[0];
+            try {
+                var data = new com.delivery.io.InputDataLoader().load(java.nio.file.Path.of("data/input/delivery-data.json"));
+                new AgentFactory().createAgents(getContainerController(), data);
+                result.complete(false);
+            } catch (jade.wrapper.StaleProxyException expected) { result.complete(true); }
+            catch (Exception failure) { result.completeExceptionally(failure); }
+            doDelete();
+        }
+    }
+
     private InitializationData dataset(double capacity, String start, String end) {
         InitializationData data = new InitializationData();
         Store store = new Store(); store.setId("S"); store.setName("Магазин");
