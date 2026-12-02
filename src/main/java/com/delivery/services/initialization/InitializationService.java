@@ -1,11 +1,10 @@
-
 package com.delivery.services.initialization;
 
 import com.delivery.dto.AgentRegistrationData;
 import com.delivery.dto.InitializationData;
 import com.delivery.infrastructure.jade.AgentFactory;
-import com.delivery.io.JsonImporter;
 import com.delivery.infrastructure.persistence.FileStorage;
+import com.delivery.io.JsonImporter;
 import jade.wrapper.ContainerController;
 
 import java.nio.file.Path;
@@ -26,6 +25,7 @@ public class InitializationService {
     private final ContainerController container;
     private final AgentFactory agentFactory;
     private final FileStorage fileStorage;
+    private InitializationData lastLoadedData;
 
     public InitializationService(ContainerController container) {
         if (container == null) {
@@ -77,6 +77,8 @@ public class InitializationService {
             );
         }
 
+        this.lastLoadedData = data;
+
         System.out.println(
                 "[Initialization] JSON successfully imported."
         );
@@ -116,5 +118,9 @@ public class InitializationService {
         );
 
         return registrations;
+    }
+
+    public InitializationData getLastLoadedData() {
+        return lastLoadedData;
     }
 }

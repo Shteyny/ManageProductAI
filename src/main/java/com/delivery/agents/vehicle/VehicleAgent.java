@@ -1,22 +1,33 @@
-
 package com.delivery.agents.vehicle;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.Vehicle;
+import com.delivery.dto.VehicleReservationRequest;
+import com.delivery.dto.VehicleReservationResponse;
+import jade.core.AID;
+import jade.lang.acl.ACLMessage;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Агент автомобиля.
  *
- * Контролирует характеристики и доступность автомобиля.
+ * Контролирует вместимость, доступность и резервирование автомобиля.
  */
 public class VehicleAgent extends AbstractDeliveryAgent {
 
     private Vehicle vehicle;
+    private double remainingCapacity;
+    private final Map<String, Double> reservedByOrder = new HashMap<>();
 
     @Override
     protected void onStart() throws Exception {
         vehicle = getRequiredArgument(Vehicle.class);
+        remainingCapacity = vehicle.getCapacity();
 
         registerInDirectory(AgentType.VEHICLE);
 
@@ -26,6 +37,119 @@ public class VehicleAgent extends AbstractDeliveryAgent {
                         + " | Capacity: " + vehicle.getCapacity()
                         + " | Available: " + vehicle.getAvailable()
         );
+
+        notifyDispatcherReady(AgentType.VEHICLE);
+        notifyDispatcherVehicleAdded();
+    }
+
+    private void notifyDispatcherVehicleAdded() {
+        try {
+            List<AID> dispatchers = findAgents(AgentType.DISPATCHER);
+            for (AID dispatcher : dispatchers) {
+                ACLMessage msg = getMessageFactory().createInform(
+                        dispatcher,
+                        MessageTypes.ADD_VEHICLE,
+                        vehicle
+                );
+                send(msg);
+            }
+        } catch (Exception ex) {
+            System.err.println("[Vehicle] Failed to notify dispatcher about vehicle " + vehicle.getId() + ": " + ex.getMessage());
+        }
+    }
+
+    @Override
+    protected void handleAclMessage(ACLMessage message) {
+        String protocol = message.getProtocol();
+
+        if (MessageTypes.RESERVE_VEHICLE.equals(protocol)) {
+            VehicleReservationRequest req = getMessageFactory()
+                    .parsePayload(message, VehicleReservationRequest.class);
+            handleReserve(message, req);
+            return;
+        }
+
+        if (MessageTypes.RELEASE_VEHICLE.equals(protocol)) {
+            VehicleReservationRequest req = getMessageFactory()
+                    .parsePayload(message, VehicleReservationRequest.class);
+            handleRelease(message, req);
+            return;
+        }
+
+        super.handleAclMessage(message);
+    }
+
+    private void handleReserve(ACLMessage message, VehicleReservationRequest req) {
+        String orderId = req != null ? req.getOrderId() : "unknown";
+        double qty = req != null ? req.getQuantity() : 0.0;
+
+        if (!Boolean.TRUE.equals(vehicle.getAvailable())) {
+            send(getMessageFactory().createReply(
+                    message,
+                    ACLMessage.REFUSE,
+                    new VehicleReservationResponse(
+                            orderId, vehicle.getId(), false, remainingCapacity, "Автомобиль недоступен"
+                    )
+            ));
+            return;
+        }
+
+        if (qty <= 0 || qty > remainingCapacity) {
+            send(getMessageFactory().createReply(
+                    message,
+                    ACLMessage.REFUSE,
+                    new VehicleReservationResponse(
+                            orderId, vehicle.getId(), false, remainingCapacity,
+                            "Недостаточно вместимости (требуется=" + qty + ", свободно=" + remainingCapacity + ")"
+                    )
+            ));
+            return;
+        }
+
+        Double previous = reservedByOrder.remove(orderId);
+        if (previous != null) {
+            remainingCapacity += previous;
+        }
+
+        remainingCapacity -= qty;
+        reservedByOrder.put(orderId, qty);
+
+        System.out.println(
+                "[Vehicle] Reserved " + qty + " on " + vehicle.getId()
+                        + " for order " + orderId + " (remaining=" + remainingCapacity + ")"
+        );
+
+        send(getMessageFactory().createReply(
+                message,
+                ACLMessage.INFORM,
+                new VehicleReservationResponse(
+                        orderId, vehicle.getId(), true, remainingCapacity, "Зарезервировано"
+                )
+        ));
+    }
+
+    private void handleRelease(ACLMessage message, VehicleReservationRequest req) {
+        if (req != null && req.getOrderId() != null) {
+            Double released = reservedByOrder.remove(req.getOrderId());
+            if (released != null) {
+                remainingCapacity += released;
+                System.out.println(
+                        "[Vehicle] Released " + released + " on " + vehicle.getId()
+                                + " for order " + req.getOrderId() + " (remaining=" + remainingCapacity + ")"
+                );
+            }
+        }
+        send(getMessageFactory().createReply(
+                message,
+                ACLMessage.INFORM,
+                new VehicleReservationResponse(
+                        req != null ? req.getOrderId() : null,
+                        vehicle.getId(),
+                        false,
+                        remainingCapacity,
+                        "Резерв снят"
+                )
+        ));
     }
 
     public Vehicle getVehicle() {

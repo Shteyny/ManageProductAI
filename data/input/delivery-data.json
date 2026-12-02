@@ -2,35 +2,222 @@
   "stores": [
     {
       "id": "S001",
-      "name": "Магазин №1",
-      "address": "Центральная улица, 10",
-      "latitude": 55.751244,
-      "longitude": 37.618423
+      "name": "Супермаркет «Центральный»",
+      "address": "ул. Тверская, 12",
+      "latitude": 55.7641,
+      "longitude": 37.6065
+    },
+    {
+      "id": "S002",
+      "name": "Гастроном «Арбатский»",
+      "address": "ул. Новый Арбат, 21",
+      "latitude": 55.7524,
+      "longitude": 37.5872
+    },
+    {
+      "id": "S003",
+      "name": "Универсам «Сокольники»",
+      "address": "ул. Русаковская, 28",
+      "latitude": 55.7889,
+      "longitude": 37.6795
+    },
+    {
+      "id": "S004",
+      "name": "Минимаркет «Замоскворечье»",
+      "address": "ул. Пятницкая, 45",
+      "latitude": 55.7368,
+      "longitude": 37.6281
+    },
+    {
+      "id": "S005",
+      "name": "Гипермаркет «Юго-Запад»",
+      "address": "пр-т Вернадского, 86",
+      "latitude": 55.6642,
+      "longitude": 37.4823
+    },
+    {
+      "id": "S006",
+      "name": "Продукты «Северный»",
+      "address": "Дмитровское ш., 64",
+      "latitude": 55.8543,
+      "longitude": 37.5608
     }
   ],
   "orders": [
     {
       "id": "O001",
-      "productId": "P001",
-      "quantity": 15,
+      "productId": "MILK-01",
+      "quantity": 35,
       "storeId": "S001",
       "priority": 1
+    },
+    {
+      "id": "O002",
+      "productId": "BREAD-02",
+      "quantity": 25,
+      "storeId": "S002",
+      "priority": 1
+    },
+    {
+      "id": "O003",
+      "productId": "FRUIT-05",
+      "quantity": 55,
+      "storeId": "S003",
+      "priority": 2
+    },
+    {
+      "id": "O004",
+      "productId": "MEAT-03",
+      "quantity": 40,
+      "storeId": "S004",
+      "priority": 1
+    },
+    {
+      "id": "O005",
+      "productId": "DRINKS-08",
+      "quantity": 75,
+      "storeId": "S005",
+      "priority": 2
+    },
+    {
+      "id": "O006",
+      "productId": "DAIRY-04",
+      "quantity": 45,
+      "storeId": "S006",
+      "priority": 2
+    },
+    {
+      "id": "O007",
+      "productId": "BAKERY-07",
+      "quantity": 30,
+      "storeId": "S001",
+      "priority": 3
+    },
+    {
+      "id": "O008",
+      "productId": "VEG-09",
+      "quantity": 50,
+      "storeId": "S005",
+      "priority": 3
+    },
+    {
+      "id": "O009",
+      "productId": "BULK-99",
+      "quantity": 260,
+      "storeId": "S003",
+      "priority": 3
     }
   ],
   "vehicles": [
     {
       "id": "V001",
       "capacity": 100,
-      "costPerKm": 25.5,
+      "costPerKm": 24,
       "available": true
+    },
+    {
+      "id": "V002",
+      "capacity": 150,
+      "costPerKm": 28.5,
+      "available": true
+    },
+    {
+      "id": "V003",
+      "capacity": 200,
+      "costPerKm": 33,
+      "available": true
+    },
+    {
+      "id": "V004",
+      "capacity": 120,
+      "costPerKm": 26,
+      "available": false
     }
   ],
   "timeWindows": [
     {
       "id": "TW001",
       "storeId": "S001",
+      "start": "07:00",
+      "end": "09:00"
+    },
+    {
+      "id": "TW002",
+      "storeId": "S001",
+      "start": "09:30",
+      "end": "11:30"
+    },
+    {
+      "id": "TW003",
+      "storeId": "S001",
+      "start": "14:00",
+      "end": "16:30"
+    },
+    {
+      "id": "TW004",
+      "storeId": "S002",
+      "start": "08:00",
+      "end": "10:00"
+    },
+    {
+      "id": "TW005",
+      "storeId": "S002",
+      "start": "10:00",
+      "end": "12:00"
+    },
+    {
+      "id": "TW006",
+      "storeId": "S003",
+      "start": "15:00",
+      "end": "18:00"
+    },
+    {
+      "id": "TW007",
+      "storeId": "S003",
+      "start": "09:30",
+      "end": "12:00"
+    },
+    {
+      "id": "TW008",
+      "storeId": "S004",
+      "start": "09:00",
+      "end": "11:30"
+    },
+    {
+      "id": "TW009",
+      "storeId": "S004",
+      "start": "13:00",
+      "end": "15:30"
+    },
+    {
+      "id": "TW010",
+      "storeId": "S005",
+      "start": "08:00",
+      "end": "10:30"
+    },
+    {
+      "id": "TW011",
+      "storeId": "S005",
+      "start": "10:00",
+      "end": "12:30"
+    },
+    {
+      "id": "TW012",
+      "storeId": "S005",
+      "start": "16:00",
+      "end": "19:00"
+    },
+    {
+      "id": "TW013",
+      "storeId": "S006",
       "start": "09:00",
       "end": "12:00"
+    },
+    {
+      "id": "TW014",
+      "storeId": "S006",
+      "start": "14:30",
+      "end": "17:00"
     }
   ]
 }

@@ -1,4 +1,3 @@
-
 package com.delivery.infrastructure.jade;
 
 import com.delivery.config.SystemConfig;
@@ -10,8 +9,8 @@ import jade.wrapper.AgentController;
 import jade.wrapper.StaleProxyException;
 
 /**
- * Управляет созданием основного JADE-контейнера
- * и запуском агентов.
+ * Управляет созданием основного (Main Container) и клиентского (Agent Container)
+ * контейнеров JADE и запуском агентов в сетевом режиме.
  */
 public class JadeContainerManager {
 
@@ -19,13 +18,20 @@ public class JadeContainerManager {
     private AgentContainer container;
 
     public JadeContainerManager(SystemConfig config) {
+        if (config == null) {
+            throw new IllegalArgumentException("SystemConfig не должен быть null.");
+        }
         this.config = config;
     }
 
     /**
-     * Создаёт главный контейнер JADE.
+     * Создаёт главный контейнер (сервер) или подключается как клиентский контейнер.
      */
-    private void initializeContainer() {
+    public synchronized void initializeContainer() {
+        if (container != null) {
+            return;
+        }
+
         Runtime runtime = Runtime.instance();
 
         Profile profile = new ProfileImpl(
@@ -33,43 +39,45 @@ public class JadeContainerManager {
                 config.getPlatformPort(),
                 null
         );
-
-        profile.setParameter(
-                Profile.MAIN,
-                Boolean.toString(config.isMainContainer())
-        );
-
+        profile.setParameter(Profile.MAIN, Boolean.toString(config.isMainContainer()));
         profile.setParameter(Profile.GUI, "false");
 
-        container = runtime.createMainContainer(profile);
-
-        System.out.println("[JADE] Main container created.");
+        if (config.isMainContainer()) {
+            container = runtime.createMainContainer(profile);
+            System.out.println(
+                    "[JADE] Main container created at "
+                            + config.getPlatformHost() + ":" + config.getPlatformPort()
+            );
+        } else {
+            container = runtime.createAgentContainer(profile);
+            System.out.println(
+                    "[JADE] Client agent container connected to "
+                            + config.getPlatformHost() + ":" + config.getPlatformPort()
+            );
+        }
     }
 
-    /**
-     * Создаёт и запускает агента.
-     */
     public void startAgent(String localName, Class<?> agentClass) {
+        startAgent(localName, agentClass, new Object[0]);
+    }
+
+    public void startAgent(String localName, Class<?> agentClass, Object[] arguments) {
         try {
             if (container == null) {
                 initializeContainer();
             }
 
-            System.out.println(
-                    "[JADE] Creating agent: " + localName
-            );
+            System.out.println("[JADE] Creating agent: " + localName);
 
             AgentController controller = container.createNewAgent(
                     localName,
                     agentClass.getName(),
-                    new Object[0]
+                    arguments != null ? arguments : new Object[0]
             );
 
             controller.start();
 
-            System.out.println(
-                    "[JADE] Start command sent to agent: " + localName
-            );
+            System.out.println("[JADE] Start command sent to agent: " + localName);
 
         } catch (StaleProxyException exception) {
             throw new IllegalStateException(
@@ -81,5 +89,9 @@ public class JadeContainerManager {
 
     public AgentContainer getContainer() {
         return container;
+    }
+
+    public SystemConfig getConfig() {
+        return config;
     }
 }

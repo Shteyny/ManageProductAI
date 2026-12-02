@@ -1,30 +1,68 @@
-
 package com.delivery.agents.base;
 
+import com.delivery.communication.MessageFactory;
+import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
+import com.delivery.dto.AgentReadyPayload;
 import com.delivery.infrastructure.jade.AgentDirectoryService;
 import jade.core.AID;
 import jade.core.Agent;
+import jade.core.behaviours.CyclicBehaviour;
 import jade.domain.FIPAException;
+import jade.lang.acl.ACLMessage;
 
 import java.util.List;
 
 /**
  * Общая базовая точка для агентов системы доставки.
  *
- * Определяет единый жизненный цикл агентов
- * и предоставляет общие инфраструктурные операции.
+ * Определяет единый жизненный цикл агентов,
+ * работу с DF и базовый приём/отправку ACL-сообщений.
  */
 public abstract class AbstractDeliveryAgent extends Agent {
 
     private final AgentDirectoryService directoryService =
             new AgentDirectoryService();
 
+    private final MessageFactory messageFactory =
+            new MessageFactory();
+
     private boolean registeredInDirectory = false;
 
     @Override
     protected void setup() {
         System.out.println("[JADE] Agent started: " + getLocalName());
+
+        addBehaviour(new CyclicBehaviour(this) {
+            @Override
+            public void action() {
+                ACLMessage message = receive();
+                if (message != null) {
+                    try {
+                        handleAclMessage(message);
+                    } catch (Exception exception) {
+                        System.err.println(
+                                "[ACL] Error handling message in agent "
+                                        + getLocalName()
+                                        + " from "
+                                        + (message.getSender() != null
+                                        ? message.getSender().getLocalName() : "unknown")
+                        );
+                        exception.printStackTrace();
+                        if (message.getPerformative() == ACLMessage.REQUEST) {
+                            ACLMessage failure = messageFactory.createReply(
+                                    message,
+                                    ACLMessage.FAILURE,
+                                    exception.getMessage()
+                            );
+                            send(failure);
+                        }
+                    }
+                } else {
+                    block();
+                }
+            }
+        });
 
         try {
             onStart();
@@ -43,11 +81,61 @@ public abstract class AbstractDeliveryAgent extends Agent {
     }
 
     /**
+     * Переопределяется наследниками для обработки входящих ACL-сообщений.
+     */
+    protected void handleAclMessage(ACLMessage message) {
+        System.out.println(
+                "[ACL] " + getLocalName()
+                        + " received performative=" + ACLMessage.getPerformative(message.getPerformative())
+                        + ", protocol=" + message.getProtocol()
+                        + ", from=" + (message.getSender() != null ? message.getSender().getLocalName() : "null")
+        );
+    }
+
+    /**
+     * Уведомляет диспетчера о готовности агента после регистрации в DF.
+     */
+    protected final void notifyDispatcherReady(AgentType type) {
+        try {
+            List<AID> dispatchers = findAgents(AgentType.DISPATCHER);
+            if (dispatchers.isEmpty()) {
+                System.err.println(
+                        "[ACL] Dispatcher not found in DF for agent: " + getLocalName()
+                );
+                return;
+            }
+
+            AgentReadyPayload payload = new AgentReadyPayload(
+                    getLocalName(),
+                    type != null ? type.name() : null
+            );
+
+            for (AID dispatcher : dispatchers) {
+                ACLMessage readyMsg = messageFactory.createInform(
+                        dispatcher,
+                        MessageTypes.AGENT_READY,
+                        payload
+                );
+                send(readyMsg);
+            }
+
+            System.out.println(
+                    "[ACL] Sent AGENT_READY from " + getLocalName()
+            );
+        } catch (FIPAException exception) {
+            System.err.println(
+                    "[ACL] Failed to search dispatcher in DF for agent: " + getLocalName()
+            );
+            exception.printStackTrace();
+        }
+    }
+
+    protected final MessageFactory getMessageFactory() {
+        return messageFactory;
+    }
+
+    /**
      * Получает обязательный аргумент, переданный при создании агента.
-     *
-     * @param expectedType ожидаемый класс аргумента
-     * @param <T> тип аргумента
-     * @return переданный объект
      */
     protected final <T> T getRequiredArgument(Class<T> expectedType) {
         Object[] arguments = getArguments();

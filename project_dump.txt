@@ -1,0 +1,1957 @@
+==> docs/DELIVERY_SYSTEM_DEVELOPMENT_PLAN.md <==
+# План разработки мультиагентной системы планирования доставки
+
+> **Проект:** DeliveryMultiAgentSystem\
+> **Технологии:** Java 17, Maven, JADE, Jackson, Apache POI, JUnit 5\
+> **Последнее обновление:** 01.12.2026\
+> **Текущий статус:** реализован и проверен базовый прототип
+> инициализации системы и динамического создания агентов из JSON.
+
+------------------------------------------------------------------------
+
+## 1. Цель проекта
+
+Разработать мультиагентную систему планирования доставки товаров в
+магазины. Система должна загружать исходные данные, создавать
+JADE-агентов, формировать расписание доставки, проверять ограничения,
+оптимизировать план и сохранять результаты в CSV/Excel.
+
+Основной принцип архитектуры: каждый магазин, заказ, автомобиль и
+временное окно представлены отдельным агентом. Центральный диспетчер
+координирует процесс, а агенты взаимодействуют посредством ACL-сообщений
+JADE.
+
+## 2. Целевая архитектура
+
+### Основные агенты
+
+  -----------------------------------------------------------------------
+  Агент                               Ответственность
+  ----------------------------------- -----------------------------------
+  `DispatcherAgent`                   Координация инициализации,
+                                      планирования, проверки и
+                                      оптимизации
+
+  `StoreAgent`                        Ограничения магазина и согласование
+                                      времени приёма
+
+  `OrderAgent`                        Представление заказа, подбор
+                                      автомобиля и временного окна,
+                                      согласование доставки
+
+  `VehicleAgent`                      Вместимость, доступность и
+                                      резервирование автомобиля
+
+  `TimeWindowAgent`                   Доступность и резервирование
+                                      временного интервала
+
+  `OptimizerAgent`                    Оценка плана и поиск улучшающих
+                                      вариантов
+  -----------------------------------------------------------------------
+
+Инфраструктура JADE: - **Main Container** --- основной контейнер
+платформы. - **AMS** --- управление жизненным циклом агентов. - **DF
+(Directory Facilitator)** --- регистрация и поиск агентов по типу
+предоставляемой услуги.
+
+### Целевой поток обработки
+
+1.  Пользователь предоставляет JSON- или Excel-файл.
+2.  Система импортирует и проверяет исходные данные.
+3.  Диспетчер создаёт агентов магазинов, заказов, автомобилей и
+    временных окон.
+4.  Агенты регистрируются в DF и подтверждают готовность.
+5.  Диспетчер инициирует формирование расписания.
+6.  Агенты согласуют назначение автомобилей и временных окон.
+7.  Диспетчер собирает черновой план.
+8.  Сервис проверки контролирует жёсткие ограничения.
+9.  Оптимизатор ищет улучшения и предлагает перепланирование.
+10. Итоговый план экспортируется в CSV/Excel.
+
+------------------------------------------------------------------------
+
+## 3. Этапы разработки
+
+Статусы: - `[x]` --- выполнено и проверено по результатам
+запуска/тестов. - `[~]` --- реализовано частично или требует
+дополнительной проверки. - `[ ]` --- не реализовано.
+
+### Этап 0. Проектирование и подготовка проекта
+
+-   [x] Сформулирована предметная область: планирование доставки в
+    магазины.
+-   [x] Определены основные роли агентов.
+-   [x] Подготовлены три базовые диаграммы последовательности:
+    -   инициализация системы;
+    -   формирование расписания доставки;
+    -   проверка и оптимизация расписания.
+-   [x] Создан Maven-проект.
+-   [x] Настроена сборка под Java 17.
+-   [x] Подключена зависимость JADE `net.sf.ingenias:jade:4.3`.
+-   [x] Подключены Jackson, Apache POI и JUnit Jupiter.
+-   [x] Определена базовая структура пакетов `agents`, `communication`,
+    `config`, `domain`, `dto`, `infrastructure`, `io`, `services`.
+-   \[\~\] Требуется дополнить проект архитектурной документацией и
+    зафиксировать окончательные контракты взаимодействия.
+
+### Этап 1. Базовая инфраструктура JADE и жизненный цикл агентов
+
+-   [x] Реализован `Main` как точка входа.
+-   [x] Реализован `SystemConfig`.
+-   [x] Реализован `JadeContainerManager`.
+-   [x] Создаётся главный JADE-контейнер.
+-   [x] Реализован базовый класс `AbstractDeliveryAgent`.
+-   [x] Реализована регистрация и снятие регистрации агентов в DF через
+    `AgentDirectoryService`.
+-   [x] Добавлен `AgentType` с типами сервисов DF.
+-   [x] Создан `DispatcherAgent`.
+-   [x] Созданы классы `StoreAgent`, `OrderAgent`, `VehicleAgent`,
+    `TimeWindowAgent`, `OptimizerAgent`.
+-   [x] Проверен запуск главного контейнера и диспетчера.
+-   \[\~\] Нужны тесты жизненного цикла, обработки ошибок и корректного
+    удаления агентов.
+
+**Результат этапа:** JADE запускается, диспетчер создаётся и
+регистрируется в DF.
+
+### Этап 2. Доменные модели и импорт исходных данных
+
+-   [x] Созданы модели `Store`, `Order`, `Vehicle`, `TimeWindow`.
+-   [x] Создан DTO `InitializationData` с коллекциями сущностей.
+-   [x] Создан DTO `AgentRegistrationData`.
+-   [x] Определён интерфейс `DataImporter<T>`.
+-   [x] Реализован `JsonImporter<T>` на Jackson.
+-   [x] Подготовлена структура каталогов `data/input` и `data/output`.
+-   [x] Создан тестовый файл `data/input/delivery-data.json`.
+-   [x] Проверен импорт JSON в `InitializationData`.
+-   [x] В логах подтверждено чтение по одному объекту каждого типа:
+    магазин, заказ, автомобиль, временное окно.
+-   \[\~\] Требуется полноценная проверка обязательных полей, диапазонов
+    значений, ссылочной целостности ID и понятная диагностика ошибок.
+-   [ ] Реализовать и проверить `ExcelImporter`.
+-   [ ] Добавить набор валидных и невалидных тестовых входных файлов.
+
+**Результат этапа:** тестовые данные успешно читаются из JSON.
+
+### Этап 3. Инициализация и динамическое создание агентов
+
+-   [x] Реализован `AgentFactory`.
+-   [x] Фабрика создаёт агентов на основании коллекций
+    `InitializationData`.
+-   [x] Доменные объекты передаются агентам через аргументы JADE
+    (`Object[]`).
+-   [x] В `AbstractDeliveryAgent` добавлено получение и проверка
+    обязательного аргумента.
+-   [x] Каждый агент предметной области сохраняет свою модель в
+    собственном поле.
+-   [x] Идентификаторы используются для формирования локальных имён
+    агентов.
+-   [x] Добавлена предварительная проверка пустых и повторяющихся имён
+    агентов.
+-   [x] `InitializationService` загружает JSON и запускает фабрику.
+-   [x] `DispatcherAgent` вызывает `InitializationService`.
+-   [x] Проверено создание `StoreAgent`, `OrderAgent`, `VehicleAgent`,
+    `TimeWindowAgent` и `OptimizerAgent`.
+-   [x] В логах подтверждена регистрация созданных агентов в DF.
+-   [x] Проверен сценарий с тестовыми данными: создано 5 агентов помимо
+    диспетчера.
+-   \[\~\] `AgentRegistrationData` пока хранится в реестре диспетчера
+    как метаданные запуска; согласование реестра с фактическим
+    состоянием DF ещё предстоит.
+-   [ ] Добавить откат уже запущенных агентов, если создание одного из
+    следующих агентов завершилось ошибкой.
+-   [ ] Добавить подтверждение готовности агентов: вызов `start()` не
+    означает, что `setup()` уже завершился.
+-   [ ] Проверить повторную инициализацию и защиту от дублирующихся
+    имён.
+
+**Результат этапа:** полный базовый сценарий «JSON →
+InitializationService → AgentFactory → агенты → DF» успешно проверен.
+
+### Этап 4. Межагентное взаимодействие через ACL
+
+-   [ ] Утвердить перечень типов ACL-сообщений и протоколы
+    взаимодействия.
+-   [ ] Реализовать/доработать `MessageTypes`.
+-   [ ] Реализовать/доработать `MessageFactory`.
+-   [ ] Определить структуру содержимого сообщений и правила
+    сериализации данных.
+-   [ ] Добавить обработчики ACL-сообщений в агентов.
+-   [ ] Реализовать подтверждение готовности агентов диспетчеру.
+-   [ ] Реализовать поиск агентов через DF по `AgentType`.
+-   [ ] Реализовать обработку отказов, тайм-аутов и некорректных
+    сообщений.
+-   [ ] Добавить тестовый обмен сообщениями Dispatcher ↔
+    Store/Order/Vehicle/TimeWindow.
+-   [ ] Проверить, что диспетчер начинает планирование только после
+    готовности необходимых агентов.
+
+**Результат этапа:** агенты могут надёжно обмениваться сообщениями и
+координировать действия.
+
+### Этап 5. Формирование чернового расписания доставки
+
+-   [ ] Определить DTO/модель запроса на планирование и результат
+    назначения.
+-   [ ] Реализовать состояния и переходы заказа.
+-   [ ] Реализовать поиск доступных автомобилей через DF.
+-   [ ] Реализовать запросы к `VehicleAgent` на проверку вместимости и
+    доступности.
+-   [ ] Реализовать предварительное резервирование автомобиля.
+-   [ ] Реализовать подбор временного окна.
+-   [ ] Реализовать запрос к `TimeWindowAgent` на проверку и
+    резервирование интервала.
+-   [ ] Реализовать согласование с `StoreAgent` с учётом ограничений
+    магазина.
+-   [ ] Реализовать назначение последовательности и времени доставки.
+-   [ ] Реализовать сбор результатов `OrderAgent` диспетчером.
+-   [ ] Сформировать `DeliveryPlan` и `Route`.
+-   [ ] Проверить сценарии успешного назначения и невозможности
+    назначения.
+
+**Результат этапа:** система формирует черновой план доставки на
+основании входных данных и ответов агентов.
+
+### Этап 6. Проверка жёстких ограничений
+
+-   [ ] Реализовать `ConstraintValidationService`.
+-   [ ] Проверять превышение вместимости автомобиля.
+-   [ ] Проверять доступность автомобиля и отсутствие конфликтующих
+    назначений.
+-   [ ] Проверять попадание доставки во временное окно.
+-   [ ] Проверять ограничения магазина.
+-   [ ] Проверять корректность последовательности остановок и времён
+    маршрута.
+-   [ ] Формировать структурированный список нарушений.
+-   [ ] Реализовать возврат плана на переразмещение при нарушениях.
+-   [ ] Добавить модульные тесты для каждого ограничения.
+-   [ ] Добавить интеграционные тесты проверки целого плана.
+
+**Результат этапа:** черновой план либо проходит проверку, либо
+возвращается на исправление с указанием нарушений.
+
+### Этап 7. Оптимизация расписания
+
+Целевая функция, принятая в проектной концепции:
+
+`F = αW + βL + γG + δT + εR`
+
+где: - `W` --- пробег/транспортные затраты; - `L` --- неравномерность
+загрузки автомобилей; - `G` --- нарушения временных окон; - `T` ---
+нежелательные ранние или поздние доставки; - `R` --- нерациональное
+использование вместимости; - `α, β, γ, δ, ε` --- весовые коэффициенты.
+
+План работ:
+
+-   [ ] Уточнить математические определения всех компонентов целевой
+    функции.
+-   [ ] Определить единицы измерения и нормализацию компонентов.
+-   [ ] Реализовать `ObjectiveFunction`.
+-   [ ] Реализовать `OptimizationService`.
+-   [ ] Реализовать получение исходной оценки плана.
+-   [ ] Реализовать генерацию вариантов перепланирования.
+-   [ ] Передавать предложения на проверку жёстких ограничений.
+-   [ ] Принимать только допустимые варианты, улучшающие целевую
+    функцию.
+-   [ ] Определить критерии остановки: число итераций, отсутствие
+    улучшения или лимит времени.
+-   [ ] Реализовать взаимодействие `OptimizerAgent` и `DispatcherAgent`.
+-   [ ] Добавить тесты расчёта оценки и принятия/отклонения вариантов.
+-   [ ] Сравнить итоговый план с исходным по каждому компоненту целевой
+    функции.
+
+**Результат этапа:** получен допустимый улучшенный план доставки с
+измеримым изменением целевой функции.
+
+### Этап 8. Сохранение и экспорт результатов
+
+-   [ ] Уточнить формат итогового плана и отчётов.
+-   [ ] Реализовать сохранение результата в `data/output`.
+-   [ ] Реализовать экспорт CSV.
+-   [ ] Реализовать экспорт Excel через Apache POI.
+-   [ ] Добавить заголовки, типы данных, форматирование и итоговые
+    показатели.
+-   [ ] Сохранять сведения о назначениях, маршрутах, временных окнах и
+    нарушениях.
+-   [ ] Обрабатывать ошибки записи и существующие файлы.
+-   [ ] Проверить экспорт на тестовых сценариях.
+
+**Результат этапа:** пользователь получает итоговый план и отчёт в
+CSV/Excel.
+
+### Этап 9. Тестирование и надёжность
+
+-   [ ] Покрыть модульными тестами доменные модели и валидацию входных
+    данных.
+-   [ ] Покрыть тестами импорт JSON и Excel.
+-   [ ] Покрыть тестами `AgentFactory` и `InitializationService`.
+-   [ ] Проверить регистрацию, поиск и удаление агентов в DF.
+-   [ ] Проверить ACL-протоколы и тайм-ауты.
+-   [ ] Проверить конкурентные запросы на резервирование автомобилей и
+    временных окон.
+-   [ ] Проверить пустые наборы данных, дублирующиеся ID и некорректные
+    ссылки.
+-   [ ] Проверить частичный отказ при создании агентов и восстановление
+    после него.
+-   [ ] Добавить сквозные тесты полного сценария от импорта до экспорта.
+-   [ ] Проверить работу на наборах данных разного размера.
+-   [ ] Зафиксировать известные ограничения и результаты тестирования.
+
+**Результат этапа:** воспроизводимая проверка корректности и
+устойчивости системы.
+
+### Этап 10. Завершение проекта и документация
+
+-   [ ] Обновить README с требованиями, настройкой и инструкцией
+    запуска.
+-   [ ] Описать формат входных JSON/Excel-файлов.
+-   [ ] Описать архитектуру агентов и их ответственность.
+-   [ ] Добавить актуальные UML-диаграммы классов и последовательностей.
+-   [ ] Описать ACL-сообщения и протоколы взаимодействия.
+-   [ ] Описать целевую функцию и параметры оптимизации.
+-   [ ] Подготовить демонстрационный набор входных данных.
+-   [ ] Подготовить примеры выходных отчётов.
+-   [ ] Проверить чистую сборку и запуск по инструкции.
+-   [ ] Подготовить итоговое описание результатов и ограничений проекта.
+
+**Результат этапа:** проект документирован, воспроизводимо запускается и
+готов к демонстрации.
+
+------------------------------------------------------------------------
+
+## 4. Текущий статус на 01.12.2026
+
+### Что фактически выполнено и проверено
+
+1.  Maven-проект запускается на Java 17.
+2.  JADE 4.3.3 успешно создаёт главный контейнер.
+3.  `DispatcherAgent` запускается и регистрируется в DF.
+4.  JSON-файл `data/input/delivery-data.json` успешно импортируется
+    через Jackson.
+5.  `InitializationService` получает `InitializationData`.
+6.  `AgentFactory` создаёт пять агентов на тестовом наборе:
+    -   `store-S001`;
+    -   `order-O001`;
+    -   `vehicle-V001`;
+    -   `time-window-TW001`;
+    -   `optimizer-main`.
+7.  Доменные объекты передаются агентам через аргументы JADE.
+8.  Агенты выполняют `setup()` и регистрируются в DF.
+9.  В логах подтверждена успешная инициализация всех перечисленных
+    агентов.
+
+### Что ещё не реализовано
+
+-   ACL-коммуникация между агентами.
+-   Подтверждение готовности всех агентов диспетчеру.
+-   Реальное формирование расписания.
+-   Резервирование автомобилей и временных окон.
+-   Проверка жёстких ограничений готового плана.
+-   Оптимизационный алгоритм.
+-   Экспорт итогового плана в CSV/Excel.
+-   Полный набор модульных и интеграционных тестов.
+
+### Ближайшая следующая задача
+
+**Этап 4 --- межагентное взаимодействие через ACL.**
+
+Перед началом нужно проверить текущие реализации: -
+`communication/MessageFactory.java`; -
+`communication/MessageTypes.java`; -
+`agents/base/AbstractDeliveryAgent.java`.
+
+Затем определить формат сообщений, реализовать приём/отправку ACL и
+проверить двусторонний обмен между диспетчером и агентами.
+
+------------------------------------------------------------------------
+
+## 5. Контрольный сценарий демонстрации текущей версии
+
+Входной файл: `data/input/delivery-data.json`.
+
+Тестовые данные содержат по одному магазину, заказу, автомобилю и
+временному окну.
+
+При запуске `com.delivery.Main` ожидается: 1. Создание JADE Main
+Container. 2. Запуск и регистрация `DispatcherAgent`. 3. Импорт JSON. 4.
+Создание четырёх агентов предметной области. 5. Создание одного
+`OptimizerAgent`. 6. Регистрация пяти созданных агентов в DF. 7.
+Завершение базовой инициализации.
+
+> Этот сценарий уже был выполнен успешно. Он подтверждает инициализацию
+> и создание агентов, но ещё не подтверждает формирование или
+> оптимизацию маршрутов.
+
+------------------------------------------------------------------------
+
+## 6. Правило обновления плана
+
+После завершения каждого этапа: 1. Запустить `mvn clean test`. 2.
+Выполнить соответствующий интеграционный сценарий. 3. Зафиксировать
+фактический результат. 4. Перевести пункты из `[ ]` в `[x]` только после
+проверки. 5. Обновить раздел «Текущий статус». 6. Сохранить изменения в
+Git.
+
+Не отмечать функциональность выполненной только потому, что созданы
+классы или написан код: статус `[x]` означает, что соответствующее
+поведение проверено.
+
+==> docs/architecture/02_scheduling.puml <==
+@startuml
+title Диаграмма 2. Формирование расписания доставки
+participant "Диспетчер доставки" as Dispatcher
+participant "Агенты заказов" as Orders
+participant "Агенты автомобилей" as Vehicles
+participant "Агенты временных окон" as Windows
+participant "Агенты магазинов" as Stores
+Dispatcher -> Orders: Запустить донастройку
+Orders -> Vehicles: Найти подходящий автомобиль
+Vehicles --> Orders: Варианты транспорта
+Orders -> Windows: Найти временное окно
+Windows --> Orders: Доступные окна
+Orders -> Stores: Проверить ограничения магазина
+Stores --> Orders: Ограничения и интервалы
+Orders --> Dispatcher: Передать параметры заказа
+Dispatcher -> Dispatcher: Собрать черновой план
+@enduml
+
+==> docs/architecture/03_optimization.puml <==
+@startuml
+title Диаграмма 3. Проверка и оптимизация расписания доставки
+actor Пользователь
+participant "Диспетчер доставки" as Dispatcher
+participant "Агент оптимизации" as Optimizer
+participant "Агенты заказов" as Orders
+participant "Компонент сохранения" as Output
+Dispatcher -> Dispatcher: Проверить жёсткие ограничения
+Dispatcher -> Optimizer: Передать допустимый план
+loop Пока есть улучшения
+    Optimizer -> Orders: Предложить перепланирование
+    Orders --> Optimizer: Новый вариант или отказ
+    Optimizer -> Optimizer: Оценить целевую функцию
+end
+Optimizer --> Dispatcher: Итоговый план
+Dispatcher -> Output: Сохранить отчёт
+Output --> Dispatcher: Результат экспорта
+Dispatcher --> User: Предоставить план
+@enduml
+
+==> docs/architecture/01_initialization.puml <==
+@startuml
+title Диаграмма 1. Инициализация системы доставки
+actor Пользователь
+participant "Диспетчер доставки" as Dispatcher
+participant "JADE: AMS и DF" as JADE
+participant "Агенты магазинов" as Stores
+participant "Агенты заказов" as Orders
+participant "Агенты автомобилей" as Vehicles
+participant "Агенты временных окон" as Windows
+User -> Dispatcher: Загрузить файл данных
+Dispatcher -> Dispatcher: Проверить и разобрать данные
+Dispatcher -> JADE: Инициировать регистрацию агентов
+Dispatcher -> Stores: Создать агентов магазинов
+Dispatcher -> Orders: Создать агентов заказов
+Dispatcher -> Vehicles: Создать агентов автомобилей
+Dispatcher -> Windows: Создать агентов временных окон
+@enduml
+
+==> docs/requirements.md <==
+# Требования и границы начального каркаса
+
+1. Пользователь загружает JSON/Excel.
+2. Система проверяет структуру и полноту данных.
+3. Диспетчер создаёт агентов магазинов, заказов, автомобилей и временных окон.
+4. Агенты регистрируют сервисы в JADE DF.
+5. Агенты заказов подбирают транспорт, окно и место в маршруте.
+6. Диспетчер собирает черновой план.
+7. Проверяются жёсткие ограничения.
+8. Агент оптимизации предлагает перепланирования и оценивает целевую функцию.
+9. Итоговый план экспортируется в CSV/Excel.
+
+Текущий архив содержит структуру пакетов, стартовые модели и минимальный запуск JADE.
+Регистрация в DF, ACL-протоколы, распределение заказов и алгоритм оптимизации пока не реализованы.
+
+==> src/main/java/com/delivery/dto/InitializationData.java <==
+package com.delivery.dto;
+
+import com.delivery.domain.model.*;
+import java.util.List;
+
+/** Проверенные исходные данные для запуска системы. */
+public class InitializationData {
+    private List<Store> stores;
+    private List<Order> orders;
+    private List<Vehicle> vehicles;
+    private List<TimeWindow> timeWindows;
+
+    public List<Store> getStores() { return stores; }
+    public void setStores(List<Store> stores) { this.stores = stores; }
+    public List<Order> getOrders() { return orders; }
+    public void setOrders(List<Order> orders) { this.orders = orders; }
+    public List<Vehicle> getVehicles() { return vehicles; }
+    public void setVehicles(List<Vehicle> vehicles) { this.vehicles = vehicles; }
+    public List<TimeWindow> getTimeWindows() { return timeWindows; }
+    public void setTimeWindows(List<TimeWindow> timeWindows) { this.timeWindows = timeWindows; }
+}
+
+==> src/main/java/com/delivery/dto/AgentRegistrationData.java <==
+package com.delivery.dto;
+
+/** Метаданные агента для внутреннего реестра диспетчера. */
+public class AgentRegistrationData {
+    private String localName;
+    private String agentType;
+    private String serviceName;
+
+    public AgentRegistrationData() {}
+    public AgentRegistrationData(String localName, String agentType, String serviceName) {
+        this.localName = localName;
+        this.agentType = agentType;
+        this.serviceName = serviceName;
+    }
+    public String getLocalName() { return localName; }
+    public void setLocalName(String localName) { this.localName = localName; }
+    public String getAgentType() { return agentType; }
+    public void setAgentType(String agentType) { this.agentType = agentType; }
+    public String getServiceName() { return serviceName; }
+    public void setServiceName(String serviceName) { this.serviceName = serviceName; }
+}
+
+==> src/main/java/com/delivery/agents/order/OrderAgent.java <==
+
+package com.delivery.agents.order;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+import com.delivery.domain.model.Order;
+
+/**
+ * Агент отдельного заказа.
+ *
+ * Представляет заказ и участвует в планировании доставки.
+ */
+public class OrderAgent extends AbstractDeliveryAgent {
+
+    private Order order;
+
+    @Override
+    protected void onStart() throws Exception {
+        order = getRequiredArgument(Order.class);
+
+        registerInDirectory(AgentType.ORDER);
+
+        System.out.println(
+                "[Order] Initialized: "
+                        + order.getId()
+                        + " | Store: " + order.getStoreId()
+                        + " | Quantity: " + order.getQuantity()
+        );
+    }
+
+    public Order getOrder() {
+        return order;
+    }
+}
+
+==> src/main/java/com/delivery/agents/base/AbstractDeliveryAgent.java <==
+
+package com.delivery.agents.base;
+
+import com.delivery.domain.enums.AgentType;
+import com.delivery.infrastructure.jade.AgentDirectoryService;
+import jade.core.AID;
+import jade.core.Agent;
+import jade.domain.FIPAException;
+
+import java.util.List;
+
+/**
+ * Общая базовая точка для агентов системы доставки.
+ *
+ * Определяет единый жизненный цикл агентов
+ * и предоставляет общие инфраструктурные операции.
+ */
+public abstract class AbstractDeliveryAgent extends Agent {
+
+    private final AgentDirectoryService directoryService =
+            new AgentDirectoryService();
+
+    private boolean registeredInDirectory = false;
+
+    @Override
+    protected void setup() {
+        System.out.println("[JADE] Agent started: " + getLocalName());
+
+        try {
+            onStart();
+
+            System.out.println(
+                    "[JADE] Agent initialized: " + getLocalName()
+            );
+
+        } catch (Exception exception) {
+            System.err.println(
+                    "[JADE] Initialization error in agent: " + getLocalName()
+            );
+            exception.printStackTrace();
+            doDelete();
+        }
+    }
+
+    /**
+     * Получает обязательный аргумент, переданный при создании агента.
+     *
+     * @param expectedType ожидаемый класс аргумента
+     * @param <T> тип аргумента
+     * @return переданный объект
+     */
+    protected final <T> T getRequiredArgument(Class<T> expectedType) {
+        Object[] arguments = getArguments();
+
+        if (arguments == null || arguments.length == 0) {
+            throw new IllegalArgumentException(
+                    "Не переданы аргументы агенту: " + getLocalName()
+            );
+        }
+
+        Object argument = arguments[0];
+
+        if (!expectedType.isInstance(argument)) {
+            throw new IllegalArgumentException(
+                    "Агенту " + getLocalName()
+                            + " передан неверный тип аргумента. Ожидался: "
+                            + expectedType.getSimpleName()
+            );
+        }
+
+        return expectedType.cast(argument);
+    }
+
+    protected final void registerInDirectory(AgentType type)
+            throws FIPAException {
+        directoryService.register(this, type);
+        registeredInDirectory = true;
+    }
+
+    protected final List<AID> findAgents(AgentType type)
+            throws FIPAException {
+        return directoryService.search(this, type);
+    }
+
+    protected abstract void onStart() throws Exception;
+
+    @Override
+    protected void takeDown() {
+        if (registeredInDirectory) {
+            try {
+                directoryService.deregister(this);
+            } catch (FIPAException exception) {
+                System.err.println(
+                        "[DF] Failed to deregister agent: " + getLocalName()
+                );
+                exception.printStackTrace();
+            }
+        }
+
+        System.out.println("[JADE] Agent stopped: " + getLocalName());
+    }
+}
+
+==> src/main/java/com/delivery/agents/timewindow/TimeWindowAgent.java <==
+
+package com.delivery.agents.timewindow;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+import com.delivery.domain.model.TimeWindow;
+
+/**
+ * Агент временного окна доставки.
+ *
+ * Управляет отдельным временным интервалом.
+ */
+public class TimeWindowAgent extends AbstractDeliveryAgent {
+
+    private TimeWindow timeWindow;
+
+    @Override
+    protected void onStart() throws Exception {
+        timeWindow = getRequiredArgument(TimeWindow.class);
+
+        registerInDirectory(AgentType.TIME_WINDOW);
+
+        System.out.println(
+                "[TimeWindow] Initialized: "
+                        + timeWindow.getId()
+                        + " | Store: " + timeWindow.getStoreId()
+                        + " | Interval: "
+                        + timeWindow.getStart()
+                        + " - "
+                        + timeWindow.getEnd()
+        );
+    }
+
+    public TimeWindow getTimeWindow() {
+        return timeWindow;
+    }
+}
+
+==> src/main/java/com/delivery/agents/vehicle/VehicleAgent.java <==
+
+package com.delivery.agents.vehicle;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+import com.delivery.domain.model.Vehicle;
+
+/**
+ * Агент автомобиля.
+ *
+ * Контролирует характеристики и доступность автомобиля.
+ */
+public class VehicleAgent extends AbstractDeliveryAgent {
+
+    private Vehicle vehicle;
+
+    @Override
+    protected void onStart() throws Exception {
+        vehicle = getRequiredArgument(Vehicle.class);
+
+        registerInDirectory(AgentType.VEHICLE);
+
+        System.out.println(
+                "[Vehicle] Initialized: "
+                        + vehicle.getId()
+                        + " | Capacity: " + vehicle.getCapacity()
+                        + " | Available: " + vehicle.getAvailable()
+        );
+    }
+
+    public Vehicle getVehicle() {
+        return vehicle;
+    }
+}
+
+==> src/main/java/com/delivery/agents/store/StoreAgent.java <==
+
+package com.delivery.agents.store;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+import com.delivery.domain.model.Store;
+
+/**
+ * Агент магазина.
+ *
+ * Представляет магазин и хранит его параметры.
+ */
+public class StoreAgent extends AbstractDeliveryAgent {
+
+    private Store store;
+
+    @Override
+    protected void onStart() throws Exception {
+        store = getRequiredArgument(Store.class);
+
+        registerInDirectory(AgentType.STORE);
+
+        System.out.println(
+                "[Store] Initialized: "
+                        + store.getName()
+                        + " | ID: " + store.getId()
+        );
+    }
+
+    public Store getStore() {
+        return store;
+    }
+}
+
+==> src/main/java/com/delivery/agents/dispatcher/DispatcherAgent.java <==
+
+package com.delivery.agents.dispatcher;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+import com.delivery.dto.AgentRegistrationData;
+import com.delivery.services.initialization.InitializationService;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Центральный координатор процесса доставки.
+ *
+ * Отвечает за инициализацию системы,
+ * координацию агентов и управление процессом доставки.
+ */
+public class DispatcherAgent extends AbstractDeliveryAgent {
+
+    private final List<AgentRegistrationData> agentRegistry =
+            new ArrayList<>();
+
+    @Override
+    protected void onStart() throws Exception {
+
+        // 1. Регистрируем диспетчера в JADE DF.
+        registerInDirectory(AgentType.DISPATCHER);
+
+        System.out.println(
+                "[Dispatcher] DispatcherAgent initialized."
+        );
+
+        // 2. Запускаем процесс инициализации.
+        System.out.println(
+                "[Dispatcher] Starting system initialization."
+        );
+
+        InitializationService initializationService =
+                new InitializationService(getContainerController());
+
+        // 3. Загружаем данные и создаём остальных агентов.
+        agentRegistry.addAll(
+                initializationService.initialize()
+        );
+
+        System.out.println(
+                "[Dispatcher] Agent registry updated: "
+                        + agentRegistry.size()
+                        + " agents."
+        );
+
+        System.out.println(
+                "[Dispatcher] System initialization completed."
+        );
+    }
+
+    public List<AgentRegistrationData> getAgentRegistry() {
+        return new ArrayList<>(agentRegistry);
+    }
+}
+
+==> src/main/java/com/delivery/agents/optimizer/OptimizerAgent.java <==
+
+package com.delivery.agents.optimizer;
+
+import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.domain.enums.AgentType;
+
+/**
+ * Агент оптимизации плана доставки.
+ *
+ * Оценивает сформированный план и предлагает улучшения.
+ */
+public class OptimizerAgent extends AbstractDeliveryAgent {
+
+    @Override
+    protected void onStart() throws Exception {
+        registerInDirectory(AgentType.OPTIMIZER);
+
+        System.out.println(
+                "[Optimizer] OptimizerAgent initialized."
+        );
+    }
+}
+
+==> src/main/java/com/delivery/infrastructure/jade/AgentDirectoryService.java <==
+
+package com.delivery.infrastructure.jade;
+
+import com.delivery.domain.enums.AgentType;
+import jade.core.AID;
+import jade.core.Agent;
+import jade.domain.DFService;
+import jade.domain.FIPAAgentManagement.DFAgentDescription;
+import jade.domain.FIPAAgentManagement.ServiceDescription;
+import jade.domain.FIPAException;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Сервис взаимодействия агентов с Directory Facilitator.
+ *
+ * Предоставляет регистрацию, поиск и удаление
+ * записей об агентах в JADE DF.
+ */
+public class AgentDirectoryService {
+
+    /**
+     * Регистрирует агента в Directory Facilitator.
+     *
+     * @param agent агент, который регистрируется
+     * @param type тип предоставляемого агентом сервиса
+     * @throws FIPAException если регистрация завершилась ошибкой
+     */
+    public void register(Agent agent, AgentType type)
+            throws FIPAException {
+
+        DFAgentDescription description = new DFAgentDescription();
+        description.setName(agent.getAID());
+
+        ServiceDescription service = new ServiceDescription();
+        service.setType(type.getServiceType());
+        service.setName(type.name().toLowerCase());
+
+        description.addServices(service);
+
+        DFService.register(agent, description);
+
+        System.out.println(
+                "[DF] Registered agent: " + agent.getLocalName()
+                        + " | service: " + type.getServiceType()
+        );
+    }
+
+    /**
+     * Ищет агентов, предоставляющих указанный тип сервиса.
+     *
+     * @param requester агент, выполняющий поиск
+     * @param type тип требуемого сервиса
+     * @return список идентификаторов найденных агентов
+     * @throws FIPAException если поиск завершился ошибкой
+     */
+    public List<AID> search(Agent requester, AgentType type)
+            throws FIPAException {
+
+        DFAgentDescription template = new DFAgentDescription();
+
+        ServiceDescription serviceTemplate = new ServiceDescription();
+        serviceTemplate.setType(type.getServiceType());
+
+        template.addServices(serviceTemplate);
+
+        DFAgentDescription[] results =
+                DFService.search(requester, template);
+
+        List<AID> agents = new ArrayList<>();
+
+        for (DFAgentDescription result : results) {
+            agents.add(result.getName());
+        }
+
+        return agents;
+    }
+
+    /**
+     * Удаляет регистрацию агента из Directory Facilitator.
+     *
+     * @param agent агент, регистрация которого удаляется
+     * @throws FIPAException если удаление завершилось ошибкой
+     */
+    public void deregister(Agent agent) throws FIPAException {
+        DFService.deregister(agent);
+
+        System.out.println(
+                "[DF] Deregistered agent: " + agent.getLocalName()
+        );
+    }
+}
+
+==> src/main/java/com/delivery/infrastructure/jade/AgentFactory.java <==
+
+package com.delivery.infrastructure.jade;
+
+import com.delivery.agents.optimizer.OptimizerAgent;
+import com.delivery.agents.order.OrderAgent;
+import com.delivery.agents.store.StoreAgent;
+import com.delivery.agents.timewindow.TimeWindowAgent;
+import com.delivery.agents.vehicle.VehicleAgent;
+import com.delivery.domain.model.Order;
+import com.delivery.domain.model.Store;
+import com.delivery.domain.model.TimeWindow;
+import com.delivery.domain.model.Vehicle;
+import com.delivery.dto.AgentRegistrationData;
+import com.delivery.dto.InitializationData;
+import jade.wrapper.ContainerController;
+import jade.wrapper.AgentController;
+import jade.wrapper.StaleProxyException;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Фабрика создания агентов системы доставки.
+ *
+ * Создаёт агентов на основании проверенных исходных данных.
+ */
+public class AgentFactory {
+
+    /**
+     * Создаёт все агенты на основании входных данных.
+     *
+     * @param container JADE-контейнер
+     * @param data проверенные исходные данные
+     * @return сведения о созданных агентах
+     */
+    public List<AgentRegistrationData> createAgents(
+            ContainerController container,
+            InitializationData data
+    ) throws StaleProxyException {
+
+        if (container == null) {
+            throw new IllegalArgumentException(
+                    "JADE container не должен быть null."
+            );
+        }
+
+        if (data == null) {
+            throw new IllegalArgumentException(
+                    "InitializationData не должен быть null."
+            );
+        }
+
+        validateData(data);
+
+        List<AgentRegistrationData> registrations =
+                new ArrayList<>();
+
+        for (Store store : safeList(data.getStores())) {
+            registrations.add(
+                    createAgent(
+                            container,
+                            "store",
+                            store.getId(),
+                            StoreAgent.class,
+                            store,
+                            "STORE",
+                            "delivery-store"
+                    )
+            );
+        }
+
+        for (Order order : safeList(data.getOrders())) {
+            registrations.add(
+                    createAgent(
+                            container,
+                            "order",
+                            order.getId(),
+                            OrderAgent.class,
+                            order,
+                            "ORDER",
+                            "delivery-order"
+                    )
+            );
+        }
+
+        for (Vehicle vehicle : safeList(data.getVehicles())) {
+            registrations.add(
+                    createAgent(
+                            container,
+                            "vehicle",
+                            vehicle.getId(),
+                            VehicleAgent.class,
+                            vehicle,
+                            "VEHICLE",
+                            "delivery-vehicle"
+                    )
+            );
+        }
+
+        for (TimeWindow timeWindow : safeList(data.getTimeWindows())) {
+            registrations.add(
+                    createAgent(
+                            container,
+                            "time-window",
+                            timeWindow.getId(),
+                            TimeWindowAgent.class,
+                            timeWindow,
+                            "TIME_WINDOW",
+                            "delivery-time-window"
+                    )
+            );
+        }
+
+        registrations.add(
+                createAgent(
+                        container,
+                        "optimizer",
+                        "main",
+                        OptimizerAgent.class,
+                        null,
+                        "OPTIMIZER",
+                        "delivery-optimizer"
+                )
+        );
+
+        return registrations;
+    }
+
+    /**
+     * Создаёт и запускает одного агента.
+     */
+    private <T> AgentRegistrationData createAgent(
+            ContainerController container,
+            String prefix,
+            String id,
+            Class<?> agentClass,
+            T argument,
+            String agentType,
+            String serviceName
+    ) throws StaleProxyException {
+
+        String localName = buildLocalName(prefix, id);
+
+        Object[] arguments = argument == null
+                ? new Object[0]
+                : new Object[]{argument};
+
+        AgentController controller = container.createNewAgent(
+                localName,
+                agentClass.getName(),
+                arguments
+        );
+
+        controller.start();
+
+        System.out.println(
+                "[AgentFactory] Started: " + localName
+        );
+
+        return new AgentRegistrationData(
+                localName,
+                agentType,
+                serviceName
+        );
+    }
+
+    /**
+     * Формирует допустимое имя JADE-агента.
+     */
+    private String buildLocalName(String prefix, String id) {
+        if (id == null || id.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "ID агента не должен быть пустым."
+            );
+        }
+
+        String safeId = id.trim().replaceAll(
+                "[^a-zA-Z0-9_.-]",
+                "_"
+        );
+
+        return prefix + "-" + safeId;
+    }
+
+    /**
+     * Проверяет исходные данные до запуска агентов.
+     */
+    private void validateData(InitializationData data) {
+        Set<String> names = new HashSet<>();
+
+        validateIds(
+                safeList(data.getStores()),
+                Store::getId,
+                "store",
+                names
+        );
+
+        validateIds(
+                safeList(data.getOrders()),
+                Order::getId,
+                "order",
+                names
+        );
+
+        validateIds(
+                safeList(data.getVehicles()),
+                Vehicle::getId,
+                "vehicle",
+                names
+        );
+
+        validateIds(
+                safeList(data.getTimeWindows()),
+                TimeWindow::getId,
+                "time-window",
+                names
+        );
+    }
+
+    private <T> void validateIds(
+            List<T> items,
+            java.util.function.Function<T, String> idGetter,
+            String prefix,
+            Set<String> names
+    ) {
+        for (T item : items) {
+            if (item == null) {
+                throw new IllegalArgumentException(
+                        "Обнаружен пустой объект типа " + prefix
+                );
+            }
+
+            String id = idGetter.apply(item);
+
+            String localName = buildLocalName(prefix, id);
+
+            if (!names.add(localName)) {
+                throw new IllegalArgumentException(
+                        "Обнаружен повторяющийся ID агента: " + localName
+                );
+            }
+        }
+    }
+
+    private <T> List<T> safeList(List<T> items) {
+        return items == null
+                ? Collections.emptyList()
+                : items;
+    }
+}
+
+==> src/main/java/com/delivery/infrastructure/jade/JadeContainerManager.java <==
+
+package com.delivery.infrastructure.jade;
+
+import com.delivery.config.SystemConfig;
+import jade.core.Profile;
+import jade.core.ProfileImpl;
+import jade.core.Runtime;
+import jade.wrapper.AgentContainer;
+import jade.wrapper.AgentController;
+import jade.wrapper.StaleProxyException;
+
+/**
+ * Управляет созданием основного JADE-контейнера
+ * и запуском агентов.
+ */
+public class JadeContainerManager {
+
+    private final SystemConfig config;
+    private AgentContainer container;
+
+    public JadeContainerManager(SystemConfig config) {
+        this.config = config;
+    }
+
+    /**
+     * Создаёт главный контейнер JADE.
+     */
+    private void initializeContainer() {
+        Runtime runtime = Runtime.instance();
+
+        Profile profile = new ProfileImpl(
+                config.getPlatformHost(),
+                config.getPlatformPort(),
+                null
+        );
+
+        profile.setParameter(
+                Profile.MAIN,
+                Boolean.toString(config.isMainContainer())
+        );
+
+        profile.setParameter(Profile.GUI, "false");
+
+        container = runtime.createMainContainer(profile);
+
+        System.out.println("[JADE] Main container created.");
+    }
+
+    /**
+     * Создаёт и запускает агента.
+     */
+    public void startAgent(String localName, Class<?> agentClass) {
+        try {
+            if (container == null) {
+                initializeContainer();
+            }
+
+            System.out.println(
+                    "[JADE] Creating agent: " + localName
+            );
+
+            AgentController controller = container.createNewAgent(
+                    localName,
+                    agentClass.getName(),
+                    new Object[0]
+            );
+
+            controller.start();
+
+            System.out.println(
+                    "[JADE] Start command sent to agent: " + localName
+            );
+
+        } catch (StaleProxyException exception) {
+            throw new IllegalStateException(
+                    "Не удалось запустить агента: " + localName,
+                    exception
+            );
+        }
+    }
+
+    public AgentContainer getContainer() {
+        return container;
+    }
+}
+
+==> src/main/java/com/delivery/infrastructure/persistence/FileStorage.java <==
+package com.delivery.infrastructure.persistence;
+
+import java.nio.file.Path;
+
+/** Базовая точка расширения для файлового хранения. */
+public class FileStorage {
+    public boolean exists(Path path) {
+        return path != null && path.toFile().exists();
+    }
+}
+
+==> src/main/java/com/delivery/domain/enums/OrderStatus.java <==
+package com.delivery.domain.enums;
+
+/** Состояния заказа в процессе планирования. */
+public enum OrderStatus {
+    NEW, ASSIGNED, UNPLACED, DELIVERED, CANCELLED
+}
+
+==> src/main/java/com/delivery/domain/enums/AgentType.java <==
+
+package com.delivery.domain.enums;
+
+/**
+ * Типы агентов мультиагентной системы доставки.
+ *
+ * serviceType используется для поиска агентов в JADE DF.
+ */
+public enum AgentType {
+
+    DISPATCHER("delivery-dispatcher"),
+    STORE("delivery-store"),
+    ORDER("delivery-order"),
+    VEHICLE("delivery-vehicle"),
+    TIME_WINDOW("delivery-time-window"),
+    OPTIMIZER("delivery-optimizer");
+
+    private final String serviceType;
+
+    AgentType(String serviceType) {
+        this.serviceType = serviceType;
+    }
+
+    public String getServiceType() {
+        return serviceType;
+    }
+}
+
+==> src/main/java/com/delivery/domain/enums/AgentStatus.java <==
+package com.delivery.domain.enums;
+
+/** Состояния агента в прикладной модели. */
+public enum AgentStatus {
+    CREATED, REGISTERED, READY, BUSY, STOPPED, FAILED
+}
+
+==> src/main/java/com/delivery/domain/model/Route.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области Route. */
+public class Route {
+    private String id;
+    private String vehicleId;
+
+    public Route() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getVehicleId() { return vehicleId; }
+    public void setVehicleId(String vehicleId) { this.vehicleId = vehicleId; }
+}
+
+==> src/main/java/com/delivery/domain/model/Store.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области Store. */
+public class Store {
+    private String id;
+    private String name;
+    private String address;
+    private double latitude;
+    private double longitude;
+
+    public Store() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getAddress() { return address; }
+    public void setAddress(String address) { this.address = address; }
+    public double getLatitude() { return latitude; }
+    public void setLatitude(double latitude) { this.latitude = latitude; }
+    public double getLongitude() { return longitude; }
+    public void setLongitude(double longitude) { this.longitude = longitude; }
+}
+
+==> src/main/java/com/delivery/domain/model/TimeWindow.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области TimeWindow. */
+public class TimeWindow {
+    private String id;
+    private String storeId;
+    private String start;
+    private String end;
+
+    public TimeWindow() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getStoreId() { return storeId; }
+    public void setStoreId(String storeId) { this.storeId = storeId; }
+    public String getStart() { return start; }
+    public void setStart(String start) { this.start = start; }
+    public String getEnd() { return end; }
+    public void setEnd(String end) { this.end = end; }
+}
+
+==> src/main/java/com/delivery/domain/model/DeliveryPlan.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области DeliveryPlan. */
+public class DeliveryPlan {
+    private String id;
+    private String status;
+
+    public DeliveryPlan() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+}
+
+==> src/main/java/com/delivery/domain/model/Order.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области Order. */
+public class Order {
+    private String id;
+    private String productId;
+    private int quantity;
+    private String storeId;
+    private int priority;
+
+    public Order() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getProductId() { return productId; }
+    public void setProductId(String productId) { this.productId = productId; }
+    public int getQuantity() { return quantity; }
+    public void setQuantity(int quantity) { this.quantity = quantity; }
+    public String getStoreId() { return storeId; }
+    public void setStoreId(String storeId) { this.storeId = storeId; }
+    public int getPriority() { return priority; }
+    public void setPriority(int priority) { this.priority = priority; }
+}
+
+==> src/main/java/com/delivery/domain/model/Vehicle.java <==
+package com.delivery.domain.model;
+
+/** Модель предметной области Vehicle. */
+public class Vehicle {
+    private String id;
+    private double capacity;
+    private double costPerKm;
+    private boolean available;
+
+    public Vehicle() {}
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public double getCapacity() { return capacity; }
+    public void setCapacity(double capacity) { this.capacity = capacity; }
+    public double getCostPerKm() { return costPerKm; }
+    public void setCostPerKm(double costPerKm) { this.costPerKm = costPerKm; }
+    public boolean getAvailable() { return available; }
+    public void setAvailable(boolean available) { this.available = available; }
+}
+
+==> src/main/java/com/delivery/Main.java <==
+package com.delivery;
+
+import com.delivery.agents.dispatcher.DispatcherAgent;
+import com.delivery.config.SystemConfig;
+import com.delivery.infrastructure.jade.JadeContainerManager;
+
+/** Точка входа приложения. */
+public final class Main {
+    private Main() {}
+    public static void main(String[] args) {
+        SystemConfig config = SystemConfig.defaultConfig();
+        new JadeContainerManager(config).startAgent("dispatcher", DispatcherAgent.class);
+    }
+}
+
+==> src/main/java/com/delivery/io/ExcelImporter.java <==
+package com.delivery.io;
+
+import java.nio.file.Path;
+
+/** Заготовка импорта Excel-файлов через Apache POI. */
+public class ExcelImporter {
+    public void importData(Path path) {
+        // TODO: прочитать листы и преобразовать строки в domain-модели.
+    }
+}
+
+==> src/main/java/com/delivery/io/ReportExporter.java <==
+package com.delivery.io;
+
+import java.nio.file.Path;
+
+/** Заготовка экспорта итогового плана в CSV/XLSX. */
+public class ReportExporter {
+    public void exportCsv(Path destination) {
+        // TODO: реализовать экспорт CSV.
+    }
+    public void exportExcel(Path destination) {
+        // TODO: реализовать экспорт XLSX через Apache POI.
+    }
+}
+
+==> src/main/java/com/delivery/io/JsonImporter.java <==
+package com.delivery.io;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Path;
+
+/** Импорт данных из JSON в указанный тип. */
+public class JsonImporter<T> implements DataImporter<T> {
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final Class<T> targetType;
+
+    public JsonImporter(Class<T> targetType) { this.targetType = targetType; }
+
+    @Override
+    public T importData(Path path) throws Exception {
+        return mapper.readValue(path.toFile(), targetType);
+    }
+}
+
+==> src/main/java/com/delivery/io/DataImporter.java <==
+package com.delivery.io;
+
+import java.nio.file.Path;
+
+/** Контракт импорта входных данных. */
+public interface DataImporter<T> {
+    T importData(Path path) throws Exception;
+}
+
+==> src/main/java/com/delivery/services/scheduling/SchedulingService.java <==
+package com.delivery.services.scheduling;
+
+/** Формирование чернового расписания (диаграмма 2). */
+public class SchedulingService {
+    public void createDraftPlan() {
+        // TODO: назначить автомобилям заказы, окна и позиции маршрутов.
+    }
+}
+
+==> src/main/java/com/delivery/services/initialization/InitializationService.java <==
+
+package com.delivery.services.initialization;
+
+import com.delivery.dto.AgentRegistrationData;
+import com.delivery.dto.InitializationData;
+import com.delivery.infrastructure.jade.AgentFactory;
+import com.delivery.io.JsonImporter;
+import com.delivery.infrastructure.persistence.FileStorage;
+import jade.wrapper.ContainerController;
+
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+
+/**
+ * Сервис первоначальной инициализации системы доставки.
+ *
+ * Отвечает за загрузку исходных данных,
+ * их проверку и создание JADE-агентов.
+ */
+public class InitializationService {
+
+    private static final Path DEFAULT_INPUT_PATH =
+            Paths.get("data", "input", "delivery-data.json");
+
+    private final ContainerController container;
+    private final AgentFactory agentFactory;
+    private final FileStorage fileStorage;
+
+    public InitializationService(ContainerController container) {
+        if (container == null) {
+            throw new IllegalArgumentException(
+                    "JADE ContainerController не должен быть null."
+            );
+        }
+
+        this.container = container;
+        this.agentFactory = new AgentFactory();
+        this.fileStorage = new FileStorage();
+    }
+
+    /**
+     * Запускает процесс инициализации системы.
+     *
+     * @return сведения о созданных агентах
+     */
+    public List<AgentRegistrationData> initialize()
+            throws Exception {
+
+        System.out.println(
+                "[Initialization] Starting initialization."
+        );
+
+        // 1. Проверяем наличие входного файла.
+        if (!fileStorage.exists(DEFAULT_INPUT_PATH)) {
+            throw new IllegalStateException(
+                    "Входной файл не найден: "
+                            + DEFAULT_INPUT_PATH.toAbsolutePath()
+            );
+        }
+
+        System.out.println(
+                "[Initialization] Input file found: "
+                        + DEFAULT_INPUT_PATH.toAbsolutePath()
+        );
+
+        // 2. Загружаем JSON.
+        JsonImporter<InitializationData> importer =
+                new JsonImporter<>(InitializationData.class);
+
+        InitializationData data =
+                importer.importData(DEFAULT_INPUT_PATH);
+
+        if (data == null) {
+            throw new IllegalStateException(
+                    "Импорт вернул пустые исходные данные."
+            );
+        }
+
+        System.out.println(
+                "[Initialization] JSON successfully imported."
+        );
+
+        // 3. Выводим количество загруженных сущностей.
+        int storeCount = data.getStores() == null
+                ? 0 : data.getStores().size();
+
+        int orderCount = data.getOrders() == null
+                ? 0 : data.getOrders().size();
+
+        int vehicleCount = data.getVehicles() == null
+                ? 0 : data.getVehicles().size();
+
+        int timeWindowCount = data.getTimeWindows() == null
+                ? 0 : data.getTimeWindows().size();
+
+        System.out.println(
+                "[Initialization] Loaded entities:"
+                        + " stores=" + storeCount
+                        + ", orders=" + orderCount
+                        + ", vehicles=" + vehicleCount
+                        + ", timeWindows=" + timeWindowCount
+        );
+
+        // 4. Создаём агентов.
+        List<AgentRegistrationData> registrations =
+                agentFactory.createAgents(container, data);
+
+        System.out.println(
+                "[Initialization] Agents created: "
+                        + registrations.size()
+        );
+
+        System.out.println(
+                "[Initialization] Initialization completed."
+        );
+
+        return registrations;
+    }
+}
+
+==> src/main/java/com/delivery/services/validation/ConstraintValidationService.java <==
+package com.delivery.services.validation;
+
+/** Проверка жёстких ограничений плана. */
+public class ConstraintValidationService {
+    public boolean validate() {
+        // TODO: проверить вместимость, временные окна и ограничения магазинов.
+        return true;
+    }
+}
+
+==> src/main/java/com/delivery/services/optimization/ObjectiveFunction.java <==
+package com.delivery.services.optimization;
+
+/** Целевая функция F = alpha*W + beta*L + gamma*G + delta*T + epsilon*R. */
+public class ObjectiveFunction {
+    public double calculate(double w, double l, double g, double t, double r,
+                            double alpha, double beta, double gamma,
+                            double delta, double epsilon) {
+        return alpha*w + beta*l + gamma*g + delta*t + epsilon*r;
+    }
+}
+
+==> src/main/java/com/delivery/services/optimization/OptimizationService.java <==
+package com.delivery.services.optimization;
+
+/** Поиск улучшений плана доставки. */
+public class OptimizationService {
+    public void optimize() {
+        // TODO: реализовать итерационное перепланирование.
+    }
+}
+
+==> src/main/java/com/delivery/communication/MessageTypes.java <==
+package com.delivery.communication;
+
+/** Имена типов сообщений прикладного протокола. */
+public final class MessageTypes {
+    public static final String REGISTER_AGENT = "REGISTER_AGENT";
+    public static final String FIND_VEHICLE = "FIND_VEHICLE";
+    public static final String RESERVE_TIME_WINDOW = "RESERVE_TIME_WINDOW";
+    public static final String VALIDATE_PLACEMENT = "VALIDATE_PLACEMENT";
+    public static final String PROPOSE_REASSIGNMENT = "PROPOSE_REASSIGNMENT";
+    public static final String PLAN_READY = "PLAN_READY";
+    private MessageTypes() {}
+}
+
+==> src/main/java/com/delivery/communication/MessageFactory.java <==
+package com.delivery.communication;
+
+import jade.core.AID;
+import jade.lang.acl.ACLMessage;
+
+/** Фабрика ACL-сообщений. */
+public class MessageFactory {
+    public ACLMessage createRequest(AID receiver, String content) {
+        ACLMessage message = new ACLMessage(ACLMessage.REQUEST);
+        message.addReceiver(receiver);
+        message.setContent(content);
+        return message;
+    }
+}
+
+==> src/main/java/com/delivery/config/SystemConfig.java <==
+package com.delivery.config;
+
+/** Базовая конфигурация JADE. */
+public class SystemConfig {
+    private final String platformHost;
+    private final int platformPort;
+    private final boolean mainContainer;
+
+    public SystemConfig(String platformHost, int platformPort, boolean mainContainer) {
+        this.platformHost = platformHost;
+        this.platformPort = platformPort;
+        this.mainContainer = mainContainer;
+    }
+    public static SystemConfig defaultConfig() {
+        return new SystemConfig("localhost", 1099, true);
+    }
+    public String getPlatformHost() { return platformHost; }
+    public int getPlatformPort() { return platformPort; }
+    public boolean isMainContainer() { return mainContainer; }
+}
+
+==> src/main/resources/application.properties <==
+jade.host=localhost
+jade.port=1099
+jade.main-container=true
+data.input.dir=data/input
+data.output.dir=data/output
+
+==> src/test/java/com/delivery/services/optimization/ObjectiveFunctionTest.java <==
+package com.delivery.services.optimization;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class ObjectiveFunctionTest {
+    @Test
+    void calculatesWeightedSum() {
+        ObjectiveFunction function = new ObjectiveFunction();
+        double result = function.calculate(1, 2, 3, 4, 5, 1, 1, 1, 1, 1);
+        assertEquals(15.0, result, 0.0001);
+    }
+}
+
+==> pom.xml <==
+
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         https://maven.apache.org/xsd/maven-4.0.0.xsd">
+
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.delivery</groupId>
+    <artifactId>delivery-multi-agent-system</artifactId>
+    <version>1.0-SNAPSHOT</version>
+
+    <properties>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <jade.version>4.6.0</jade.version>
+        <jackson.version>2.17.2</jackson.version>
+        <poi.version>5.3.0</poi.version>
+        <junit.version>5.10.2</junit.version>
+    </properties>
+
+    <dependencies>
+
+        <!-- JADE: мультиагентная платформа -->
+        <dependency>
+            <groupId>net.sf.ingenias</groupId>
+            <artifactId>jade</artifactId>
+            <version>4.3</version>
+        </dependency>
+
+        <!-- JSON -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <!-- Excel -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
+
+        <!-- JUnit 5 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+    </dependencies>
+
+    <build>
+        <plugins>
+
+            <!-- Компилятор Java -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <source>17</source>
+                    <target>17</target>
+                </configuration>
+            </plugin>
+
+            <!-- Запуск приложения -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.3.0</version>
+                <configuration>
+                    <mainClass>com.delivery.Main</mainClass>
+                </configuration>
+            </plugin>
+
+            <!-- Запуск тестов -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+
+        </plugins>
+    </build>
+
+</project>
+
+==> README.md <==
+# Delivery Multi-Agent System
+
+Начальный каркас мультиагентной системы планирования доставки на Java 17, Maven и JADE.
+
+## Требования
+- JDK 17+
+- Maven 3.8+
+- OpenIDE с поддержкой Java/Maven-проектов
+
+## Открытие и запуск
+Откройте в OpenIDE папку проекта или импортируйте её как Maven-проект.
+Из корня проекта выполните:
+
+```bash
+mvn clean compile
+mvn exec:java
+```
+
+При запуске создаётся основной JADE-контейнер и запускается `DispatcherAgent`.
+
+## Архитектура
+- `domain` — модели предметной области.
+- `agents` — JADE-агенты.
+- `services` — сценарии и бизнес-логика.
+- `communication` — ACL-сообщения.
+- `infrastructure` — JADE и хранение.
+- `io` — импорт и экспорт.
+- `dto` — объекты передачи данных.
+
+## Этапы реализации
+1. Импорт и проверка JSON/Excel.
+2. Создание и регистрация агентов в JADE DF.
+3. Первичное распределение заказов.
+4. Проверка жёстких ограничений.
+5. Оптимизация расписания.
+6. Экспорт результата.
+
+Это стартовый каркас: полный протокол взаимодействия, распределение и оптимизация ещё требуют реализации.
+
+==> data/input/delivery-data.json <==
+{
+  "stores": [
+    {
+      "id": "S001",
+      "name": "Магазин №1",
+      "address": "Центральная улица, 10",
+      "latitude": 55.751244,
+      "longitude": 37.618423
+    }
+  ],
+  "orders": [
+    {
+      "id": "O001",
+      "productId": "P001",
+      "quantity": 15,
+      "storeId": "S001",
+      "priority": 1
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "V001",
+      "capacity": 100,
+      "costPerKm": 25.5,
+      "available": true
+    }
+  ],
+  "timeWindows": [
+    {
+      "id": "TW001",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    }
+  ]
+}

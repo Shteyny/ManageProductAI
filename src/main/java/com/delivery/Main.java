@@ -1,14 +1,55 @@
 package com.delivery;
 
 import com.delivery.agents.dispatcher.DispatcherAgent;
+import com.delivery.agents.order.OrderAgent;
+import com.delivery.agents.vehicle.VehicleAgent;
 import com.delivery.config.SystemConfig;
+import com.delivery.domain.model.Order;
+import com.delivery.domain.model.Vehicle;
 import com.delivery.infrastructure.jade.JadeContainerManager;
 
-/** Точка входа приложения. */
+/**
+ * Точка входа приложения с поддержкой сетевого запуска (сервер и удалённые клиенты).
+ */
 public final class Main {
-    private Main() {}
+
+    private Main() {
+    }
+
     public static void main(String[] args) {
-        SystemConfig config = SystemConfig.defaultConfig();
-        new JadeContainerManager(config).startAgent("dispatcher", DispatcherAgent.class);
+        SystemConfig config = SystemConfig.fromArgs(args);
+        JadeContainerManager containerManager = new JadeContainerManager(config);
+        containerManager.initializeContainer();
+
+        if (config.isMainContainer() || "server".equalsIgnoreCase(config.getRole())) {
+            containerManager.startAgent("dispatcher", DispatcherAgent.class);
+            return;
+        }
+
+        // Режим удалённого клиента на 2-й машине: подключаемся к Main Container сервера
+        // и запускаем удалённого агента (по умолчанию дополнительный автомобиль V-REMOTE).
+        String agentType = config.getClientAgentType() != null
+                ? config.getClientAgentType().toLowerCase()
+                : "vehicle";
+        String agentId = config.getClientAgentId() != null
+                ? config.getClientAgentId()
+                : "V-REMOTE";
+
+        if ("order".equals(agentType)) {
+            Order remoteOrder = new Order();
+            remoteOrder.setId(agentId);
+            remoteOrder.setProductId("P-REMOTE");
+            remoteOrder.setQuantity(10);
+            remoteOrder.setStoreId("S001");
+            remoteOrder.setPriority(2);
+            containerManager.startAgent("order-" + agentId, OrderAgent.class, new Object[]{remoteOrder});
+        } else {
+            Vehicle remoteVehicle = new Vehicle();
+            remoteVehicle.setId(agentId);
+            remoteVehicle.setCapacity(80.0);
+            remoteVehicle.setCostPerKm(22.0);
+            remoteVehicle.setAvailable(true);
+            containerManager.startAgent("vehicle-" + agentId, VehicleAgent.class, new Object[]{remoteVehicle});
+        }
     }
 }
