@@ -2,7 +2,6 @@ package com.delivery.services.optimization;
 
 import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.domain.model.Route;
-import com.delivery.domain.model.Store;
 import com.delivery.domain.model.TimeWindow;
 import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.InitializationData;
@@ -31,7 +30,6 @@ public class ObjectiveFunction {
     public static final double DEFAULT_DELTA = 0.5;
     public static final double DEFAULT_EPSILON = 1.0;
 
-    private static final double EARTH_RADIUS_KM = 6371.0;
     private static final LocalTime TARGET_DELIVERY_TIME = LocalTime.of(10, 30);
 
     private final ConstraintValidationService validationService =
@@ -71,49 +69,35 @@ public class ObjectiveFunction {
             return new ObjectiveScoreBreakdown(0.0, 0.0, g, 0.0, 0.0, total);
         }
 
-        Map<String, Store> storesById = indexStores(data);
+
         Map<String, Vehicle> vehiclesById = indexVehicles(data);
         Map<String, TimeWindow> windowsById = indexTimeWindows(data);
 
         List<Route> routes = plan.getRoutes() != null ? plan.getRoutes() : Collections.emptyList();
 
-        double wCost = 0.0;
+        double wCost = new com.delivery.services.cost.DeliveryCostService().calculate(plan, data).total().doubleValue();
         double tDeviation = 0.0;
         double rUnusedCapacity = 0.0;
         List<Double> utilizationRatios = new ArrayList<>();
 
         for (Route route : routes) {
             Vehicle vehicle = route.getVehicleId() != null ? vehiclesById.get(route.getVehicleId()) : null;
-            double costPerKm = (vehicle != null && vehicle.getCostPerKm() > 0) ? vehicle.getCostPerKm() : 1.0;
             double capacity = (vehicle != null && vehicle.getCapacity() > 0) ? vehicle.getCapacity() : 0.0;
 
             List<OrderAssignmentResult> stops = route.getAssignments() != null
                     ? route.getAssignments()
                     : Collections.emptyList();
 
-            double routeDistanceKm = 0.0;
             double routeLoad = 0.0;
-            Store prevStore = null;
+
 
             for (OrderAssignmentResult stop : stops) {
                 routeLoad += stop.getQuantity();
-                Store currentStore = stop.getStoreId() != null ? storesById.get(stop.getStoreId()) : null;
-
-                if (prevStore != null && currentStore != null) {
-                    routeDistanceKm += haversineKm(
-                            prevStore.getLatitude(), prevStore.getLongitude(),
-                            currentStore.getLatitude(), currentStore.getLongitude()
-                    );
-                } else if (currentStore != null) {
-                    routeDistanceKm += 1.0;
-                }
-                prevStore = currentStore;
-
                 TimeWindow tw = stop.getTimeWindowId() != null ? windowsById.get(stop.getTimeWindowId()) : null;
                 tDeviation += calculateTimeDeviationHours(tw, stop.getWindowStart(), stop.getWindowEnd());
             }
 
-            wCost += routeDistanceKm * costPerKm;
+
 
             if (capacity > 0.0) {
                 double ratio = routeLoad / capacity;
@@ -190,28 +174,6 @@ public class ObjectiveFunction {
             sqDiffSum += diff * diff;
         }
         return Math.sqrt(sqDiffSum / values.size());
-    }
-
-    private double haversineKm(double lat1, double lon1, double lat2, double lon2) {
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        return EARTH_RADIUS_KM * c;
-    }
-
-    private Map<String, Store> indexStores(InitializationData data) {
-        Map<String, Store> map = new HashMap<>();
-        if (data != null && data.getStores() != null) {
-            for (Store s : data.getStores()) {
-                if (s != null && s.getId() != null) {
-                    map.put(s.getId(), s);
-                }
-            }
-        }
-        return map;
     }
 
     private Map<String, Vehicle> indexVehicles(InitializationData data) {

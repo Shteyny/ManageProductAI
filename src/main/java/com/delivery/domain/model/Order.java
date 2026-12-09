@@ -8,6 +8,10 @@ public class Order {
     private String storeId;
     private int priority;
 
+    public double volume;
+    public String category;
+    public String location;
+
     public Order() {}
 
     public String getId() { return id; }

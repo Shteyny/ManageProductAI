@@ -1,0 +1,114 @@
+{
+  "stores": [
+    {
+      "id": "S001",
+      "name": "Магазин",
+      "latitude": 55.75,
+      "longitude": 37.62
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "V0",
+      "capacity": 1000,
+      "volume": 10,
+      "costPerKm": 22,
+      "available": true,
+      "location": "central",
+      "category": "VAN"
+    },
+    {
+      "id": "V1",
+      "capacity": 1000,
+      "volume": 10,
+      "costPerKm": 22,
+      "available": true,
+      "location": "central",
+      "category": "VAN"
+    }
+  ],
+  "orders": [
+    {
+      "id": "O0",
+      "storeId": "S001",
+      "productId": "P",
+      "quantity": 900,
+      "volume": 4,
+      "priority": 1,
+      "category": null,
+      "location": null
+    },
+    {
+      "id": "O1",
+      "storeId": "S001",
+      "productId": "P",
+      "quantity": 900,
+      "volume": 4,
+      "priority": 1,
+      "category": null,
+      "location": null
+    },
+    {
+      "id": "O2",
+      "storeId": "S001",
+      "productId": "P",
+      "quantity": 900,
+      "volume": 4,
+      "priority": 1,
+      "category": null,
+      "location": null
+    },
+    {
+      "id": "O3",
+      "storeId": "S001",
+      "productId": "P",
+      "quantity": 900,
+      "volume": 4,
+      "priority": 1,
+      "category": null,
+      "location": null
+    },
+    {
+      "id": "O4",
+      "storeId": "S001",
+      "productId": "P",
+      "quantity": 900,
+      "volume": 4,
+      "priority": 1,
+      "category": null,
+      "location": null
+    }
+  ],
+  "timeWindows": [
+    {
+      "id": "T0",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    },
+    {
+      "id": "T1",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    },
+    {
+      "id": "T2",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    },
+    {
+      "id": "T3",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    },
+    {
+      "id": "T4",
+      "storeId": "S001",
+      "start": "09:00",
+      "end": "12:00"
+    }
+  ]
+}

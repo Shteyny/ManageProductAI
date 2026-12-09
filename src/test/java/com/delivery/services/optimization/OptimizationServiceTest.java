@@ -78,5 +78,16 @@ class OptimizationServiceTest {
         assertEquals("OPTIMIZED", result.getOptimizedPlan().getStatus());
         assertTrue(result.getFinalScore().getTotal() <= result.getInitialScore().getTotal());
         assertEquals(0.0, result.getFinalScore().getG(), 1e-6);
+
+        Vehicle added = new Vehicle();
+        added.setId("NEW");
+        added.setAvailable(true);
+        added.setCapacity(100);
+        added.setCostPerKm(1);
+        data.setVehicles(List.of(vehicle, added));
+        var optimized = service.optimizePlan(plan, data).getOptimizedPlan().getRoutes().get(0);
+        assertEquals("NEW", optimized.getVehicleId());
+        assertEquals("NEW", optimized.getAssignments().get(0).getVehicleId());
+        assertEquals("V001", route.getVehicleId());
     }
 }

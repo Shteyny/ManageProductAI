@@ -63,7 +63,8 @@ public class OptimizationService {
         for (int iter = 1; iter <= maxIterations; iter++) {
             iterationsPerformed = iter;
 
-            DeliveryPlan candidate = generateNeighbor(currentPlan, data, iter);
+            DeliveryPlan candidate = bestFleetReplacement(currentPlan, data, bestScore.getTotal());
+            if (candidate == null) candidate = generateNeighbor(currentPlan, data, iter);
             if (candidate == null) {
                 noImprovementStreak++;
                 if (noImprovementStreak >= maxNoImprovement) {
@@ -112,6 +113,29 @@ public class OptimizationService {
                 bestScore
         ));
         return result;
+    }
+
+    private DeliveryPlan bestFleetReplacement(DeliveryPlan plan, InitializationData data, double bestScore) {
+        if (data == null || data.getVehicles() == null) return null;
+        var used = new java.util.HashSet<String>();
+        for (Route route : plan.getRoutes()) used.add(route.getVehicleId());
+        DeliveryPlan best = null;
+        for (var vehicle : data.getVehicles()) {
+            if (!vehicle.getAvailable() || used.contains(vehicle.getId())) continue;
+            for (int i = 0; i < plan.getRoutes().size(); i++) {
+                var candidate = copyPlan(plan);
+                var route = candidate.getRoutes().get(i);
+                route.setVehicleId(vehicle.getId());
+                route.getAssignments().forEach(stop -> stop.setVehicleId(vehicle.getId()));
+                if (!validationService.validatePlan(candidate, data).isValid()) continue;
+                double score = objectiveFunction.evaluate(candidate, data).getTotal();
+                if (score < bestScore - 1e-9) {
+                    best = candidate;
+                    bestScore = score;
+                }
+            }
+        }
+        return best;
     }
 
     private DeliveryPlan generateNeighbor(DeliveryPlan basePlan, InitializationData data, int step) {

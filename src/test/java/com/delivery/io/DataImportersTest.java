@@ -29,10 +29,10 @@ class DataImportersTest {
         InitializationData data = importer.importData(Paths.get("data", "input", "delivery-data.json"));
 
         assertNotNull(data);
-        assertEquals(1, data.getStores().size());
-        assertEquals(1, data.getOrders().size());
-        assertEquals(1, data.getVehicles().size());
-        assertEquals(1, data.getTimeWindows().size());
+        assertEquals(6, data.getStores().size());
+        assertEquals(9, data.getOrders().size());
+        assertEquals(4, data.getVehicles().size());
+        assertEquals(14, data.getTimeWindows().size());
         assertEquals("S001", data.getStores().get(0).getId());
     }
 

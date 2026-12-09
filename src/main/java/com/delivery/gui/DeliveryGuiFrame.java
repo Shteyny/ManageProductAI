@@ -4,12 +4,10 @@ import com.delivery.agents.dispatcher.DispatcherAgent;
 import com.delivery.agents.order.OrderAgent;
 import com.delivery.agents.vehicle.VehicleAgent;
 import com.delivery.config.SystemConfig;
-import com.delivery.domain.enums.OrderStatus;
 import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.domain.model.Order;
 import com.delivery.domain.model.Route;
 import com.delivery.domain.model.Store;
-import com.delivery.domain.model.TimeWindow;
 import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.InitializationData;
 import com.delivery.dto.ObjectiveScoreBreakdown;
@@ -19,8 +17,9 @@ import com.delivery.infrastructure.jade.JadeContainerManager;
 import com.delivery.io.ExcelImporter;
 import com.delivery.io.JsonImporter;
 import com.delivery.io.ReportExporter;
-import com.delivery.services.optimization.OptimizationService;
-import com.delivery.services.scheduling.SchedulingService;
+import com.delivery.services.cost.DeliveryCostService;
+import com.delivery.services.scheduling.PlanningCommand;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.delivery.services.validation.ConstraintValidationService;
 import com.delivery.services.validation.ValidationResult;
 
@@ -50,7 +49,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     private final JTextField hostField;
     private final JTextField portField;
     private final JComboBox<String> roleCombo;
-    private final JComboBox<String> breakdownOrderCombo;
+    private final JComboBox<String> breakdownVehicleCombo;
     private final JTextArea logArea;
     private final DefaultTableModel planTableModel;
     private final JLabel statusLabel;
@@ -62,9 +61,17 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     private ValidationResult currentValidation;
     private OptimizationResult currentOptimization;
 
-    private final SchedulingService schedulingService = new SchedulingService();
     private final ConstraintValidationService validationService = new ConstraintValidationService();
-    private final OptimizationService optimizationService = new OptimizationService();
+    private final DeliveryCostService costs = new DeliveryCostService();
+    private final CostComparisonFrame comparison = new CostComparisonFrame();
+    private final JButton optimize = new JButton("Оптимизировать план доставки");
+    private final JCheckBox localRental = new JCheckBox("Локальная аренда", true);
+    private final JButton finish = new JButton("Завершить доставку");
+    private DeliveryPlan baseline;
+    private DeliveryCostService.Cost initialCost;
+    private long revision;
+    private boolean starting;
+    private boolean planOnStart;
     private final ReportExporter reportExporter = new ReportExporter();
 
     public DeliveryGuiFrame() {
@@ -79,7 +86,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         root.setBorder(new EmptyBorder(10, 10, 10, 10));
 
         // Верхняя панель: файл данных + сетевые параметры JADE
-        JPanel topPanel = new JPanel(new GridLayout(2, 1, 6, 6));
+        JPanel topPanel = new JPanel(new GridLayout(3, 1, 6, 6));
 
         JPanel fileRow = new JPanel(new BorderLayout(6, 0));
         fileRow.add(new JLabel("Файл данных (JSON / XLSX):"), BorderLayout.WEST);
@@ -120,6 +127,18 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
 
         topPanel.add(fileRow);
         topPanel.add(netRow);
+        JPanel commands = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        commands.add(localRental);
+        optimize.setEnabled(false);
+        optimize.addActionListener(e -> submitPlan(true, "Оптимизация завершена"));
+        commands.add(optimize);
+        finish.setEnabled(false);
+        finish.addActionListener(e -> finishDelivery());
+        commands.add(finish);
+        JButton compare = new JButton("Сравнение стоимости доставки");
+        compare.addActionListener(e -> comparison.setVisible(true));
+        commands.add(compare);
+        topPanel.add(commands);
         root.add(topPanel, BorderLayout.NORTH);
 
         // Центральная область: таблица маршрутов и назначений + лог
@@ -156,12 +175,13 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         runPipelineBtn.addActionListener(e -> runFullPipeline());
         actionsRow.add(runPipelineBtn);
 
-        actionsRow.add(new JLabel("Сбой (заказ):"));
-        breakdownOrderCombo = new JComboBox<>(new String[]{"O001"});
-        breakdownOrderCombo.setEditable(true);
-        actionsRow.add(breakdownOrderCombo);
+        actionsRow.add(new JLabel("Поломка автомобиля"));
+        breakdownVehicleCombo = new JComboBox<>();
+        breakdownVehicleCombo.setPrototypeDisplayValue("V-REMOTE");
+        breakdownVehicleCombo.setEnabled(false);
+        actionsRow.add(breakdownVehicleCombo);
 
-        JButton simulateFailureBtn = new JButton("Симулировать сбой и перепланировать");
+        JButton simulateFailureBtn = new JButton("Симулировать поломку");
         simulateFailureBtn.addActionListener(e -> simulateBreakdownAndReplan());
         actionsRow.add(simulateFailureBtn);
 
@@ -196,6 +216,9 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     }
 
     private void startJadeNode() {
+        if (starting || activeContainerManager != null) return;
+        starting = true;
+        boolean launchRental = localRental.isSelected();
         String role = (String) roleCombo.getSelectedItem();
         String host = hostField.getText().trim();
         int port = parsePort(portField.getText().trim());
@@ -207,13 +230,27 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
                 activeContainerManager = new JadeContainerManager(cfg);
                 activeContainerManager.initializeContainer();
                 if (main) {
-                    activeContainerManager.startAgent("dispatcher", DispatcherAgent.class);
+                    if (launchRental) activeContainerManager.startAgent("rental-dispatcher",
+                            com.delivery.rental.agents.RentalDispatcherAgent.class);
+                    var ready = new java.util.concurrent.CompletableFuture<Void>();
+                    activeContainerManager.startAgent("dispatcher", DispatcherAgent.class, new Object[]{"interactive", ready});
+                    ready.get(10, java.util.concurrent.TimeUnit.SECONDS);
                 }
                 SwingUtilities.invokeLater(() -> {
+                    starting = false;
+                    if (planOnStart && main) {
+                        planOnStart = false;
+                        replanAndRender("План сформирован");
+                        return;
+                    }
                     statusLabel.setText("JADE запущен (" + role + " @ " + host + ":" + port + ")");
                     appendLog("[GUI] Узел JADE готов (" + role + " @ " + host + ":" + port + "). Теперь можно добавлять заказы и автомобили.");
                 });
             } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    starting = false;
+                    activeContainerManager = null;
+                });
                 appendLog("[GUI ERROR] Не удалось запустить JADE: " + ex.getMessage());
                 SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
                         this, ex.getMessage(), "Ошибка запуска JADE", JOptionPane.ERROR_MESSAGE
@@ -430,7 +467,6 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         }
         orders.add(order);
         currentData.setOrders(orders);
-        refreshOrderCombo(currentData);
         return true;
     }
 
@@ -460,7 +496,6 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         try {
             Path path = Paths.get(filePathField.getText().trim());
             currentData = loadDataFromFile(path);
-            refreshOrderCombo(currentData);
             replanAndRender("План сформирован");
         } catch (Exception ex) {
             appendLog("[GUI ERROR] " + ex.getMessage());
@@ -469,47 +504,108 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     }
 
     private void replanAndRender(String statusPrefix) {
-        List<OrderAssignmentResult> initialAssignments = buildInitialAssignments(currentData, null);
-        DeliveryPlan draft = schedulingService.createDraftPlan(initialAssignments);
-        currentValidation = validationService.validatePlan(draft, currentData);
-        draft.setStatus(currentValidation.isValid() ? "VALIDATED" : "INVALID");
+        if ("client".equals(roleCombo.getSelectedItem())) {
+            statusLabel.setText("Планирование выполняется в окне сервера");
+            return;
+        }
+        refreshVehicleCombo();
+        if (activeContainerManager == null || starting) {
+            planOnStart = true;
+            startJadeNode();
+            return;
+        }
+        submitPlan(false, statusPrefix);
+    }
 
-        currentOptimization = optimizationService.optimizePlan(draft, currentData);
-        currentPlan = currentOptimization.getOptimizedPlan();
+    private void finishDelivery() {
+        try {
+            var controller = activeContainerManager.getContainer().getAgent("dispatcher");
+            controller.putO2AObject(new PlanningCommand(null, null, result -> SwingUtilities.invokeLater(() ->
+                    statusLabel.setText("Доставка завершена. Отправлены запросы на освобождение аренды"))), false);
+            revision++;
+            finish.setEnabled(false);
+            optimize.setEnabled(false);
+        } catch (Exception error) {
+            statusLabel.setText(error.getMessage());
+        }
+    }
 
-        renderPlanTable(currentPlan);
-        updateMetricsLabel(currentOptimization);
-        statusLabel.setText(statusPrefix + " (" + currentPlan.getStatus() + "), нарушений: "
-                + currentValidation.getViolations().size());
+    private void submitPlan(boolean manual, String status) {
+        long version = ++revision;
+        optimize.setEnabled(false);
+        finish.setEnabled(false);
+        if (!manual) {
+            baseline = null;
+            currentPlan = null;
+            currentOptimization = null;
+            comparison.updateCosts(null, null);
+            renderPlanTable(null);
+        }
+        try {
+            var snapshot = new ObjectMapper().convertValue(currentData, InitializationData.class);
+            var controller = activeContainerManager.getContainer().getAgent("dispatcher");
+            var command = new PlanningCommand(snapshot, manual ? baseline : null, result ->
+                    SwingUtilities.invokeLater(() -> {
+                        if (version != revision) return;
+                        if (result.error() != null) {
+                            statusLabel.setText(result.error());
+                            optimize.setEnabled(baseline != null);
+                            finish.setEnabled(baseline != null);
+                            return;
+                        }
+                        currentValidation = validationService.validatePlan(result.plan(), result.data());
+                        if (manual && (!currentValidation.isValid() || !orderIds(baseline).equals(orderIds(result.plan())))) {
+                            statusLabel.setText("Сравнение невозможно — изменились назначения или нарушены ограничения");
+                            optimize.setEnabled(true);
+                            finish.setEnabled(true);
+                            return;
+                        }
+                        currentData = result.data();
+                        currentPlan = result.plan();
+                        finish.setEnabled(true);
+                        currentOptimization = result.optimization();
+                        if (!manual) {
+                            baseline = currentPlan;
+                            initialCost = costs.calculate(baseline, currentData);
+                        }
+                        var cost = costs.calculate(currentPlan, currentData);
+                        comparison.updateCosts(initialCost, manual ? cost : null);
+                        renderPlanTable(currentPlan);
+                        updateMetricsLabel(currentOptimization);
+                        statusLabel.setText(status + " · " + cost.total() + " ₽ · без назначения "
+                                + currentPlan.getUnassignedOrders().size());
+                        optimize.setEnabled(currentValidation.isValid() && currentPlan.getUnassignedOrders().isEmpty());
+                    }));
+            controller.putO2AObject(command, false);
+            statusLabel.setText(manual ? "Оптимизация…" : "Планирование…");
+        } catch (Exception error) {
+            statusLabel.setText(error.getMessage());
+            optimize.setEnabled(baseline != null);
+                            finish.setEnabled(baseline != null);
+        }
+    }
+
+    private List<String> orderIds(DeliveryPlan plan) {
+        return plan.getRoutes().stream().flatMap(route -> route.getAssignments().stream())
+                .map(OrderAssignmentResult::getOrderId).sorted().toList();
     }
 
     private void simulateBreakdownAndReplan() {
-        if (currentData == null) {
-            runFullPipeline();
-            if (currentData == null) {
-                return;
-            }
-        }
-
-        Object selected = breakdownOrderCombo.getSelectedItem();
-        String failedOrderId = selected != null ? selected.toString().trim() : "";
-        if (failedOrderId.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Укажите ID заказа для моделирования сбоя.");
+        if (currentPlan == null) {
+            statusLabel.setText("Сначала сформируйте план доставки");
             return;
         }
 
-        appendLog("[GUI] Моделирование сбоя по заказу: " + failedOrderId + " — запуск перепланирования...");
-        List<OrderAssignmentResult> replanned = buildInitialAssignments(currentData, failedOrderId);
-        DeliveryPlan draft = schedulingService.createDraftPlan(replanned);
-        currentValidation = validationService.validatePlan(draft, currentData);
-        draft.setStatus(currentValidation.isValid() ? "VALIDATED" : "INVALID");
-
-        currentOptimization = optimizationService.optimizePlan(draft, currentData);
-        currentPlan = currentOptimization.getOptimizedPlan();
-
-        renderPlanTable(currentPlan);
-        updateMetricsLabel(currentOptimization);
-        statusLabel.setText("Перепланировано после сбоя (" + failedOrderId + ") -> " + currentPlan.getStatus());
+        String selectedId = (String) breakdownVehicleCombo.getSelectedItem();
+        for (Vehicle car : currentData.getVehicles()) {
+            if (isBreakdownCandidate(car) && car.getId().equals(selectedId)) {
+                car.setAvailable(false);
+                appendLog("[GUI] Смоделирована поломка автомобиля " + selectedId);
+                replanAndRender("Поломка " + selectedId);
+                return;
+            }
+        }
+        statusLabel.setText("Нет доступного собственного автомобиля для моделирования поломки");
     }
 
     private void exportCurrentPlan() {
@@ -538,89 +634,25 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         return new JsonImporter<>(InitializationData.class).importData(path);
     }
 
-    private List<OrderAssignmentResult> buildInitialAssignments(InitializationData data, String markUnplacedOrderId) {
-        List<OrderAssignmentResult> results = new ArrayList<>();
-        if (data == null || data.getOrders() == null) {
-            return results;
-        }
-
-        List<Vehicle> vehicles = data.getVehicles() != null
-                ? data.getVehicles().stream().filter(v -> Boolean.TRUE.equals(v.getAvailable())).toList()
-                : List.of();
-        List<TimeWindow> windows = data.getTimeWindows() != null
-                ? data.getTimeWindows() : List.of();
-
-        double[] remainingCap = new double[vehicles.size()];
-        for (int i = 0; i < vehicles.size(); i++) {
-            remainingCap[i] = vehicles.get(i).getCapacity();
-        }
-        boolean[] windowUsed = new boolean[windows.size()];
-
-        for (Order order : data.getOrders()) {
-            OrderAssignmentResult res = new OrderAssignmentResult();
-            res.setOrderId(order.getId());
-            res.setStoreId(order.getStoreId());
-            res.setQuantity(order.getQuantity());
-            res.setPriority(order.getPriority());
-
-            if (markUnplacedOrderId != null && markUnplacedOrderId.equalsIgnoreCase(order.getId())) {
-                res.setStatus(OrderStatus.UNPLACED);
-                res.setReason("Незапланированный сбой ресурса / перепланирование");
-                results.add(res);
-                continue;
-            }
-
-            int chosenVehicle = -1;
-            for (int i = 0; i < vehicles.size(); i++) {
-                if (remainingCap[i] >= order.getQuantity()) {
-                    chosenVehicle = i;
-                    break;
+    private void refreshVehicleCombo() {
+        Object selected = breakdownVehicleCombo.getSelectedItem();
+        breakdownVehicleCombo.removeAllItems();
+        if (currentData != null && currentData.getVehicles() != null) {
+            for (Vehicle car : currentData.getVehicles()) {
+                if (isBreakdownCandidate(car)) {
+                    breakdownVehicleCombo.addItem(car.getId());
                 }
             }
-
-            int chosenWindow = -1;
-            for (int j = 0; j < windows.size(); j++) {
-                TimeWindow tw = windows.get(j);
-                if (!windowUsed[j] && (tw.getStoreId() == null || tw.getStoreId().equals(order.getStoreId()))) {
-                    chosenWindow = j;
-                    break;
-                }
-            }
-
-            if (chosenVehicle >= 0 && chosenWindow >= 0) {
-                remainingCap[chosenVehicle] -= order.getQuantity();
-                windowUsed[chosenWindow] = true;
-                Vehicle v = vehicles.get(chosenVehicle);
-                TimeWindow tw = windows.get(chosenWindow);
-                res.setStatus(OrderStatus.ASSIGNED);
-                res.setVehicleId(v.getId());
-                res.setTimeWindowId(tw.getId());
-                res.setWindowStart(tw.getStart());
-                res.setWindowEnd(tw.getEnd());
-                res.setReason("Назначено");
-            } else {
-                res.setStatus(OrderStatus.UNPLACED);
-                res.setReason("Недостаточно вместимости или нет свободного окна");
-            }
-
-            results.add(res);
         }
-
-        return results;
+        if (selected != null) {
+            breakdownVehicleCombo.setSelectedItem(selected);
+        }
+        breakdownVehicleCombo.setEnabled(breakdownVehicleCombo.getItemCount() > 0);
     }
 
-    private void refreshOrderCombo(InitializationData data) {
-        if (data == null || data.getOrders() == null || data.getOrders().isEmpty()) {
-            return;
-        }
-        Object current = breakdownOrderCombo.getSelectedItem();
-        breakdownOrderCombo.removeAllItems();
-        for (Order o : data.getOrders()) {
-            breakdownOrderCombo.addItem(o.getId());
-        }
-        if (current != null) {
-            breakdownOrderCombo.setSelectedItem(current);
-        }
+    private boolean isBreakdownCandidate(Vehicle car) {
+        return car != null && car.rental == null && car.getAvailable()
+                && car.getId() != null && !car.getId().isBlank();
     }
 
     private void renderPlanTable(DeliveryPlan plan) {

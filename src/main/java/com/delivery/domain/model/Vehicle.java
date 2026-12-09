@@ -7,6 +7,17 @@ public class Vehicle {
     private double costPerKm;
     private boolean available;
 
+    public double volume;
+    public int pickupMinutes;
+    public String category;
+    public String location;
+    public com.delivery.communication.rental.RentalOffer rental;
+
+    public boolean supports(Order order) {
+        return (order.category == null || order.category.equals(category))
+                && (order.location == null || order.location.equals(location));
+    }
+
     public Vehicle() {}
 
     public String getId() { return id; }

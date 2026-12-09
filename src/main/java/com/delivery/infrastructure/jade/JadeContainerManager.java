@@ -42,18 +42,32 @@ public class JadeContainerManager {
         profile.setParameter(Profile.MAIN, Boolean.toString(config.isMainContainer()));
         profile.setParameter(Profile.GUI, "false");
 
+        String localPort = System.getProperty("jade.local.port");
+        if (!config.isMainContainer() && localPort != null) {
+            profile.setParameter(Profile.LOCAL_PORT, localPort);
+        }
+
         if (config.isMainContainer()) {
             container = runtime.createMainContainer(profile);
+            requireContainer();
             System.out.println(
                     "[JADE] Main container created at "
                             + config.getPlatformHost() + ":" + config.getPlatformPort()
             );
         } else {
             container = runtime.createAgentContainer(profile);
+            requireContainer();
             System.out.println(
                     "[JADE] Client agent container connected to "
                             + config.getPlatformHost() + ":" + config.getPlatformPort()
             );
+        }
+    }
+
+    private void requireContainer() {
+        if (container == null) {
+            throw new IllegalStateException("Не удалось запустить контейнер JADE для "
+                    + config.getPlatformHost() + ":" + config.getPlatformPort());
         }
     }
 

@@ -78,6 +78,7 @@ public class ConstraintValidationService {
                     : Collections.emptyList();
 
             double calculatedLoad = 0.0;
+            double volume = 0;
 
             for (OrderAssignmentResult assignment : assignments) {
                 String orderId = assignment.getOrderId();
@@ -103,6 +104,14 @@ public class ConstraintValidationService {
                 }
 
                 calculatedLoad += qty;
+                if (order != null && vehicle != null) {
+                    volume += order.volume;
+                    if (!vehicle.supports(order) || volume > vehicle.volume) {
+                        violations.add(new ConstraintViolation("VEHICLE_REQUIREMENTS",
+                                "Не подходит категория, расположение или объём кузова",
+                                orderId, vehicleId, assignment.getTimeWindowId(), assignment.getStoreId()));
+                    }
+                }
 
                 String storeId = assignment.getStoreId() != null
                         ? assignment.getStoreId()
@@ -147,7 +156,12 @@ public class ConstraintValidationService {
                                 orderId, vehicleId, windowId, storeId
                         ));
                     } else {
-                        if (tw.getStoreId() != null && storeId != null
+                        if (vehicle != null && isValidInterval(tw.getStart(), tw.getEnd()) && vehicle.pickupMinutes >
+                            com.delivery.services.scheduling.FleetPlanner.pickupBudget(tw)) {
+                        violations.add(new ConstraintViolation("PICKUP_TOO_LATE", "Подача автомобиля позже окна",
+                                orderId, vehicleId, windowId, storeId));
+                    }
+                    if (tw.getStoreId() != null && storeId != null
                                 && !tw.getStoreId().equals(storeId)) {
                             violations.add(new ConstraintViolation(
                                     "WINDOW_STORE_MISMATCH",

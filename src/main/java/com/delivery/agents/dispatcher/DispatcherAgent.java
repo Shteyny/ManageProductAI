@@ -5,7 +5,6 @@ import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.DeliveryPlan;
 import com.delivery.domain.model.Order;
-import com.delivery.domain.model.Route;
 import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.AgentReadyPayload;
 import com.delivery.dto.AgentRegistrationData;
@@ -16,14 +15,14 @@ import com.delivery.dto.OrderAssignmentResult;
 import com.delivery.gui.GuiSyncBridge;
 import com.delivery.io.ReportExporter;
 import com.delivery.services.initialization.InitializationService;
-import com.delivery.services.scheduling.SchedulingService;
 import com.delivery.services.validation.ConstraintValidationService;
-import com.delivery.services.validation.ConstraintViolation;
 import com.delivery.services.validation.ValidationResult;
 import jade.core.AID;
 import jade.core.behaviours.WakerBehaviour;
 import jade.lang.acl.ACLMessage;
 
+import com.delivery.services.scheduling.PlanningCommand;
+import com.delivery.services.scheduling.RentalPlanning;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -39,6 +38,36 @@ import java.util.stream.Collectors;
  * приём динамических заказов/автомобилей от клиентов и координацию этапов.
  */
 public class DispatcherAgent extends AbstractDeliveryAgent {
+
+    private final RentalPlanning rental = new RentalPlanning(this);
+    private PlanningCommand running;
+    private String optimizationId;
+
+    @Override
+    protected void takeDown() {
+        rental.releaseAll();
+        super.takeDown();
+    }
+
+    private void command(PlanningCommand command) {
+        if (command.data() == null) {
+            rental.releaseAll();
+            optimizationId = null;
+            command.callback().accept(new PlanningCommand.Result(null, null, null, null));
+            return;
+        }
+        running = command;
+        optimizationId = null;
+        if (command.baseline() == null) {
+            rental.begin(command.data(), List.of(), plan -> {
+                plan.setStatus(validationService.validatePlan(plan, command.data()).isValid() ? "VALIDATED" : "INVALID");
+                command.callback().accept(new PlanningCommand.Result(command.data(), plan, null, null));
+            });
+        } else {
+            optimizationCompleted = false;
+            requestPlanOptimization(command.baseline(), command.data());
+        }
+    }
 
     private static final long READINESS_TIMEOUT_MS = 10_000L;
     private static final long SCHEDULING_TIMEOUT_MS = 15_000L;
@@ -58,8 +87,6 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
     private final List<OrderAssignmentResult> assignmentResults =
             new ArrayList<>();
 
-    private final SchedulingService schedulingService =
-            new SchedulingService();
 
     private final ConstraintValidationService validationService =
             new ConstraintValidationService();
@@ -83,6 +110,24 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         registerInDirectory(AgentType.DISPATCHER);
         System.out.println("[Dispatcher] DispatcherAgent initialized.");
 
+        if (getArguments() != null && getArguments().length > 0 && "interactive".equals(getArguments()[0])) {
+            setEnabledO2ACommunication(true, 0);
+            if (getArguments().length > 1 && getArguments()[1] instanceof java.util.concurrent.CompletableFuture<?> ready)
+                ready.complete(null);
+            getContainerController().createNewAgent("optimizer-main",
+                    com.delivery.agents.optimizer.OptimizerAgent.class.getName(), new Object[0]).start();
+            addBehaviour(new jade.core.behaviours.TickerBehaviour(this, 50) {
+                protected void onTick() {
+                    if (getO2AObject() instanceof PlanningCommand next) {
+                        try { command(next); }
+                        catch (Exception error) {
+                            next.callback().accept(new PlanningCommand.Result(null, null, null, error.toString()));
+                        }
+                    }
+                }
+            });
+            return;
+        }
         System.out.println("[Dispatcher] Starting system initialization.");
         initializationService = new InitializationService(getContainerController());
 
@@ -113,9 +158,14 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     @Override
     protected void handleAclMessage(ACLMessage message) {
+        if ("rental-v1".equals(message.getOntology())) {
+            rental.receive(message);
+            return;
+        }
         if (message.getPerformative() == ACLMessage.INFORM
                 && MessageTypes.AGENT_READY.equals(message.getProtocol())) {
 
+            if (initializationService == null) return;
             AgentReadyPayload payload = getMessageFactory()
                     .parsePayload(message, AgentReadyPayload.class);
 
@@ -196,7 +246,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
             OptimizationResult optRes = getMessageFactory()
                     .parsePayload(message, OptimizationResult.class);
-            if (optRes != null) {
+            if (optRes != null && message.getConversationId().equals(optimizationId)) {
                 onOptimizationFinished(optRes);
             }
             return;
@@ -280,43 +330,14 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         }
         draftPlanBuilt = true;
 
-        draftPlan = schedulingService.createDraftPlan(assignmentResults);
-        finalPlan = draftPlan;
-        System.out.println(
-                "[Dispatcher] Draft plan created: id=" + draftPlan.getId()
-                        + ", routes=" + draftPlan.getRoutes().size()
-                        + ", unassigned=" + draftPlan.getUnassignedOrders().size()
-        );
-
-        for (Route route : draftPlan.getRoutes()) {
-            System.out.println(
-                    "[Dispatcher] Route " + route.getId()
-                            + " | vehicle=" + route.getVehicleId()
-                            + " | load=" + route.getTotalLoad()
-                            + " | stops=" + route.getAssignments().size()
-            );
-        }
-
-        InitializationData loadedData = initializationService != null
-                ? initializationService.getLastLoadedData()
-                : null;
-
-        draftValidationResult = validationService.validatePlan(draftPlan, loadedData);
-        if (draftValidationResult.isValid()) {
-            draftPlan.setStatus("VALIDATED");
-            System.out.println("[Dispatcher] Draft plan passed hard constraint validation.");
-            requestPlanOptimization(draftPlan, loadedData);
-        } else {
-            draftPlan.setStatus("INVALID");
-            System.err.println(
-                    "[Dispatcher] Draft plan has " + draftValidationResult.getViolations().size()
-                            + " constraint violation(s):"
-            );
-            for (ConstraintViolation violation : draftValidationResult.getViolations()) {
-                System.err.println("  - " + violation);
-            }
-            exportReports(draftPlan);
-        }
+        InitializationData input = initializationService.getLastLoadedData();
+        rental.begin(input, assignmentResults, plan -> {
+            draftPlan = plan;
+            finalPlan = plan;
+            draftValidationResult = validationService.validatePlan(plan, input);
+            plan.setStatus(draftValidationResult.isValid() ? "VALIDATED" : "INVALID");
+            exportReports(plan);
+        });
     }
 
     private void requestPlanOptimization(DeliveryPlan plan, InitializationData data) {
@@ -324,7 +345,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             List<AID> optimizers = findAgents(AgentType.OPTIMIZER);
             if (optimizers.isEmpty()) {
                 System.err.println("[Dispatcher] No OPTIMIZER agent found in DF. Skipping optimization.");
-                exportReports(plan);
+                optimizationFailure();
                 return;
             }
 
@@ -334,22 +355,28 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                     MessageTypes.OPTIMIZE_PLAN,
                     new OptimizationRequest(plan, data)
             );
+            optimizationId = optRequest.getConversationId();
             send(optRequest);
 
             addBehaviour(new WakerBehaviour(this, OPTIMIZATION_TIMEOUT_MS) {
                 @Override
                 protected void onWake() {
-                    if (!optimizationCompleted) {
+                    if (!optimizationCompleted && optRequest.getConversationId().equals(optimizationId)) {
                         System.err.println("[Dispatcher] Optimization timeout reached.");
-                        exportReports(plan);
+                        optimizationFailure();
                     }
                 }
             });
         } catch (Exception ex) {
             System.err.println("[Dispatcher] Failed to request optimization: " + ex.getMessage());
             ex.printStackTrace();
-            exportReports(plan);
+            optimizationFailure();
         }
+    }
+
+    private void optimizationFailure() {
+        optimizationId = null;
+        running.callback().accept(new PlanningCommand.Result(null, null, null, "Оптимизатор недоступен"));
     }
 
     private synchronized void onOptimizationFinished(OptimizationResult result) {
@@ -358,20 +385,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         }
         optimizationCompleted = true;
         this.optimizationResult = result;
-
-        if (result.getOptimizedPlan() != null) {
-            this.finalPlan = result.getOptimizedPlan();
-        }
-
-        System.out.println("[Dispatcher] Optimization finished: " + result.getSummary());
-        if (finalPlan != null) {
-            System.out.println(
-                    "[Dispatcher] Final plan status=" + finalPlan.getStatus()
-                            + ", routes=" + finalPlan.getRoutes().size()
-            );
-        }
-
-        exportReports(finalPlan);
+        finalPlan = result.getOptimizedPlan();
+        running.callback().accept(new PlanningCommand.Result(running.data(), finalPlan, result, null));
     }
 
     private void exportReports(DeliveryPlan planToExport) {

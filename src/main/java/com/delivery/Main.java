@@ -17,11 +17,18 @@ public final class Main {
     }
 
     public static void main(String[] args) {
+        if (java.util.Arrays.asList(args).contains("--gui")) {
+            com.delivery.gui.GuiLauncher.main(args);
+            return;
+        }
         SystemConfig config = SystemConfig.fromArgs(args);
         JadeContainerManager containerManager = new JadeContainerManager(config);
         containerManager.initializeContainer();
 
         if (config.isMainContainer() || "server".equalsIgnoreCase(config.getRole())) {
+            if (!java.util.Arrays.asList(args).contains("--remote-rental")) {
+                containerManager.startAgent("rental-dispatcher", com.delivery.rental.agents.RentalDispatcherAgent.class);
+            }
             containerManager.startAgent("dispatcher", DispatcherAgent.class);
             return;
         }
@@ -35,7 +42,9 @@ public final class Main {
                 ? config.getClientAgentId()
                 : "V-REMOTE";
 
-        if ("order".equals(agentType)) {
+        if ("rental".equals(agentType)) {
+            containerManager.startAgent("rental-dispatcher", com.delivery.rental.agents.RentalDispatcherAgent.class);
+        } else if ("order".equals(agentType)) {
             Order remoteOrder = new Order();
             remoteOrder.setId(agentId);
             remoteOrder.setProductId("P-REMOTE");
