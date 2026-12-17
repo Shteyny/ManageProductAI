@@ -20,6 +20,22 @@ mvn compile exec:java "-Dexec.args=--gui"
 
 Для консольного запуска с исходным JSON используйте `mvn compile exec:java`. Консольный диспетчер формирует исходный план и экспортирует CSV и XLSX в `data/output`.
 
+### Доставка и аренда на двух платформах JADE
+
+Запустите команды из корня проекта в двух терминалах. Сначала запустите аренду.
+
+```bash
+mvn compile exec:exec -Dexec.executable=java "-Dexec.args=--add-exports=java.xml/com.sun.org.apache.xerces.internal.jaxp=ALL-UNNAMED -Djade.platform.id=rental -Djade.mtp.url=http://127.0.0.1:7781/acc -Djade.rma=true -cp %classpath com.delivery.Main --rental-platform --gui --host=127.0.0.1 --port=1101"
+```
+
+```bash
+mvn compile exec:exec -Dexec.executable=java "-Dexec.args=--add-exports=java.xml/com.sun.org.apache.xerces.internal.jaxp=ALL-UNNAMED -Djade.platform.id=delivery -Djade.mtp.url=http://127.0.0.1:7780/acc -Drental.platform.id=rental -Drental.mtp.url=http://127.0.0.1:7781/acc -Djade.rma=true -cp %classpath com.delivery.Main --gui --start --remote-rental --host=127.0.0.1 --port=1100"
+```
+
+У каждой платформы свой `Main-Container` и окно администрирования RMA. В GUI доставки выберите сценарий, например `data/input/scenarios/05.json`, и нажмите «Загрузить и спланировать». Диспетчер доставки обращается к `rental-dispatcher@rental` через HTTP MTP. Агенты машин остаются на платформе аренды.
+
+На двух компьютерах укажите LAN-адрес соответствующего компьютера в `--host` и `jade.mtp.url`. В `rental.mtp.url` на стороне доставки укажите HTTP-адрес платформы аренды. TCP-порты HTTP MTP должны быть доступны в обе стороны для запросов и ответов.
+
 ### Несколько устройств
 
 1. На компьютере доставки запустите GUI в режиме `server`. Введите доступный другим устройствам IP-адрес этого компьютера и порт. Снимите флажок «Локальная аренда» и нажмите «Запустить JADE».
@@ -62,7 +78,7 @@ sequenceDiagram
     R-->>D: RENTAL_RELEASE_CONFIRMED
 ```
 
-Диспетчер доставки ищет сервис `rental-dispatcher` через DF. Сообщения используют онтологию `rental-v1` и идентификатор запроса в `conversation-id`. Публичные DTO находятся в `com.delivery.communication.rental`. При отказе автомобиля диспетчер аренды пробует следующее предложение. При исчерпании предложений он отправляет `RENTAL_REJECTED`. Состояние запрашивается через `RENTAL_STATUS_REQUEST` и возвращается через `RENTAL_STATUS_RESPONSE`. Календари в памяти агентов проверяют пересечения периодов до фиксации резерва. Перепланирование и окончание срока аренды инициируют освобождение.
+Внутри одной платформы диспетчер доставки ищет сервис `rental-dispatcher` через DF. Для отдельной платформы адрес диспетчера задают свойства `rental.platform.id` и `rental.mtp.url`. Сообщения используют онтологию `rental-v1` и идентификатор запроса в `conversation-id`. Публичные DTO находятся в `com.delivery.communication.rental`. При отказе автомобиля диспетчер аренды пробует следующее предложение. При исчерпании предложений он отправляет `RENTAL_REJECTED`. Состояние запрашивается через `RENTAL_STATUS_REQUEST` и возвращается через `RENTAL_STATUS_RESPONSE`. Календари в памяти агентов проверяют пересечения периодов до фиксации резерва. Перепланирование и окончание срока аренды инициируют освобождение.
 
 Исходная модель хранит окна в виде времени суток. Демо резервирует транспорт с момента планирования на длительность диапазона окон, минимум на час. Время подачи в минутах сверяется с длиной окна. Стоимость собственного транспорта следует текущей модели расстояний между магазинами с базовым километром до первой точки. Аренда учитывается по подтверждённому тарифу один раз на договор.
 

@@ -16,9 +16,14 @@ public class RentalDispatcherAgent extends RentalAgent {
     private final Map<String, Conversation> contracts = new HashMap<>();
 
     protected void setup() {
+        var args = getArguments();
+        @SuppressWarnings("unchecked")
+        var ready = args != null && args.length > 0
+                ? (java.util.concurrent.CompletableFuture<RentalCar[]>) args[0] : null;
         try {
             var file = new File(System.getProperty("rental.file", "data/input/rental-cars.json"));
-            for (RentalCar car : new ObjectMapper().readValue(file, RentalCar[].class)) {
+            RentalCar[] fleet = new ObjectMapper().readValue(file, RentalCar[].class);
+            for (RentalCar car : fleet) {
                 String name = "rental-" + car.id();
                 var agent = getContainerController().createNewAgent(name, RentalCarAgent.class.getName(),
                         new Object[]{car, getAID()});
@@ -26,7 +31,9 @@ public class RentalDispatcherAgent extends RentalAgent {
                 agent.start();
             }
             listen(SERVICE);
+            if (ready != null) ready.complete(fleet);
         } catch (Exception error) {
+            if (ready != null) ready.completeExceptionally(error);
             System.err.println("Rental startup failed: " + error);
             doDelete();
         }

@@ -4,6 +4,7 @@ import com.delivery.config.SystemConfig;
 import jade.core.Profile;
 import jade.core.ProfileImpl;
 import jade.core.Runtime;
+import jade.core.Specifier;
 import jade.wrapper.AgentContainer;
 import jade.wrapper.AgentController;
 import jade.wrapper.StaleProxyException;
@@ -37,10 +38,21 @@ public class JadeContainerManager {
         Profile profile = new ProfileImpl(
                 config.getPlatformHost(),
                 config.getPlatformPort(),
-                null
+                config.isMainContainer() ? System.getProperty("jade.platform.id") : null
         );
         profile.setParameter(Profile.MAIN, Boolean.toString(config.isMainContainer()));
-        profile.setParameter(Profile.GUI, "false");
+        profile.setParameter(Profile.GUI, Boolean.toString(
+                config.isMainContainer() && Boolean.getBoolean("jade.rma")));
+
+        String mtpUrl = System.getProperty("jade.mtp.url");
+        if (config.isMainContainer() && mtpUrl != null) {
+            var http = new Specifier();
+            http.setClassName("jade.mtp.http.MessageTransportProtocol");
+            http.setArgs(new Object[]{mtpUrl});
+            var transports = new jade.util.leap.ArrayList();
+            transports.add(http);
+            profile.setSpecifiers(Profile.MTPS, transports);
+        }
 
         String localPort = System.getProperty("jade.local.port");
         if (!config.isMainContainer() && localPort != null) {

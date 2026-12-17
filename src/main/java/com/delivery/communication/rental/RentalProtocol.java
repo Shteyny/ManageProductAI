@@ -41,6 +41,16 @@ public enum RentalProtocol {
     }
 
     public static AID find(Agent agent) throws FIPAException {
+        String platform = System.getProperty("rental.platform.id");
+        String endpoint = System.getProperty("rental.mtp.url");
+        if (platform != null || endpoint != null) {
+            if (platform == null || platform.isBlank() || endpoint == null || endpoint.isBlank()) {
+                throw new IllegalStateException("Укажите rental.platform.id и rental.mtp.url вместе");
+            }
+            var dispatcher = new AID(SERVICE + "@" + platform, AID.ISGUID);
+            dispatcher.addAddresses(endpoint);
+            return dispatcher;
+        }
         var matches = DFService.search(agent, description(SERVICE));
         return matches.length == 0 ? null : matches[0].getName();
     }

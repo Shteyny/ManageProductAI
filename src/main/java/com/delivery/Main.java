@@ -17,7 +17,21 @@ public final class Main {
     }
 
     public static void main(String[] args) {
-        if (java.util.Arrays.asList(args).contains("--gui")) {
+        var options = java.util.Arrays.asList(args);
+        if (options.contains("--rental-platform")) {
+            SystemConfig config = SystemConfig.fromArgs(args);
+            if (!config.isMainContainer()) {
+                throw new IllegalArgumentException("--rental-platform требует главный контейнер");
+            }
+            if (options.contains("--gui")) {
+                com.delivery.gui.RentalGuiFrame.launch(config);
+            } else {
+                new JadeContainerManager(config).startAgent("rental-dispatcher",
+                        com.delivery.rental.agents.RentalDispatcherAgent.class);
+            }
+            return;
+        }
+        if (options.contains("--gui")) {
             com.delivery.gui.GuiLauncher.main(args);
             return;
         }
@@ -26,7 +40,7 @@ public final class Main {
         containerManager.initializeContainer();
 
         if (config.isMainContainer() || "server".equalsIgnoreCase(config.getRole())) {
-            if (!java.util.Arrays.asList(args).contains("--remote-rental")) {
+            if (!options.contains("--remote-rental")) {
                 containerManager.startAgent("rental-dispatcher", com.delivery.rental.agents.RentalDispatcherAgent.class);
             }
             containerManager.startAgent("dispatcher", DispatcherAgent.class);

@@ -75,12 +75,16 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     private final ReportExporter reportExporter = new ReportExporter();
 
     public DeliveryGuiFrame() {
+        this(SystemConfig.defaultConfig(), true);
+    }
+
+    DeliveryGuiFrame(SystemConfig defaultConfig, boolean launchLocalRental) {
         super("Delivery Multi-Agent System — Панель управления");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1120, 720);
         setLocationRelativeTo(null);
 
-        SystemConfig defaultConfig = SystemConfig.defaultConfig();
+        localRental.setSelected(launchLocalRental);
 
         JPanel root = new JPanel(new BorderLayout(10, 10));
         root.setBorder(new EmptyBorder(10, 10, 10, 10));
@@ -215,7 +219,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         }
     }
 
-    private void startJadeNode() {
+    void startJadeNode() {
         if (starting || activeContainerManager != null) return;
         starting = true;
         boolean launchRental = localRental.isSelected();

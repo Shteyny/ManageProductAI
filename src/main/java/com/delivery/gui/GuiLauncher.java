@@ -18,7 +18,13 @@ public final class GuiLauncher {
             } catch (Exception ignored) {
                 // Используем стандартный LookAndFeel при недоступности системного
             }
-            new DeliveryGuiFrame().setVisible(true);
+            var options = java.util.Arrays.asList(args);
+            var frame = new DeliveryGuiFrame(com.delivery.config.SystemConfig.fromArgs(args),
+                    !options.contains("--remote-rental"));
+            frame.setVisible(true);
+            if (options.contains("--start")) {
+                frame.startJadeNode();
+            }
         });
     }
 }
