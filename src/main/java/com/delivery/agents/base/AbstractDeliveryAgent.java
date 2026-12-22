@@ -165,9 +165,17 @@ public abstract class AbstractDeliveryAgent extends Agent {
         registeredInDirectory = true;
     }
 
+    protected final String datasetSuffix() {
+        Object[] args = getArguments();
+        return args != null && args.length > 1 && args[1] instanceof String suffix ? suffix : "";
+    }
+
     protected final List<AID> findAgents(AgentType type)
             throws FIPAException {
-        return directoryService.search(this, type);
+        List<AID> found = directoryService.search(this, type);
+        String suffix = datasetSuffix();
+        if (suffix.isEmpty() || type == AgentType.DISPATCHER) return found;
+        return found.stream().filter(a -> a.getLocalName().endsWith(suffix)).toList();
     }
 
     protected abstract void onStart() throws Exception;

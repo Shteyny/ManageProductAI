@@ -14,6 +14,7 @@ import com.delivery.dto.OptimizationResult;
 import com.delivery.dto.OrderAssignmentResult;
 import com.delivery.gui.GuiSyncBridge;
 import com.delivery.io.ReportExporter;
+import com.delivery.infrastructure.jade.AgentFactory;
 import com.delivery.services.initialization.InitializationService;
 import com.delivery.services.validation.ConstraintValidationService;
 import com.delivery.services.validation.ValidationResult;
@@ -49,7 +50,32 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         super.takeDown();
     }
 
-    private void command(PlanningCommand command) {
+    private long revision;
+    private final Set<String> pendingOrders = new HashSet<>();
+
+    private void replaceDataset(PlanningCommand next) throws Exception {
+        revision++;
+        rental.releaseAll();
+        for (var entry : agentRegistry) {
+            try {
+                getContainerController().getAgent(entry.getLocalName()).kill();
+            } catch (jade.wrapper.ControllerException ex) {
+                System.err.println("Cannot stop " + entry.getLocalName() + ": " + ex);
+            }
+        }
+        agentRegistry.clear();
+        readyAgentNames.clear();
+        pendingOrders.clear();
+        assignmentResults.clear();
+        allAgentsReadyTriggered = schedulingStarted = draftPlanBuilt = false;
+        var data = next.data();
+        data.setVehicles(new ArrayList<>(data.getVehicles().stream().filter(v -> v.rental == null).toList()));
+        agentRegistry.addAll(new AgentFactory(revision).createAgents(getContainerController(), data));
+        awaitReadiness();
+        checkAllAgentsReady();
+    }
+
+    private void command(PlanningCommand command) throws Exception {
         if (command.data() == null) {
             rental.releaseAll();
             optimizationId = null;
@@ -59,10 +85,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         running = command;
         optimizationId = null;
         if (command.baseline() == null) {
-            rental.begin(command.data(), List.of(), plan -> {
-                plan.setStatus(validationService.validatePlan(plan, command.data()).isValid() ? "VALIDATED" : "INVALID");
-                command.callback().accept(new PlanningCommand.Result(command.data(), plan, null, null));
-            });
+            replaceDataset(command);
         } else {
             optimizationCompleted = false;
             requestPlanOptimization(command.baseline(), command.data());
@@ -138,10 +161,15 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                         + " agents."
         );
 
+        awaitReadiness();
+    }
+
+    private void awaitReadiness() {
+        long version = revision;
         addBehaviour(new WakerBehaviour(this, READINESS_TIMEOUT_MS) {
             @Override
             protected void onWake() {
-                if (!allAgentsReadyTriggered) {
+                if (version == revision && !allAgentsReadyTriggered) {
                     Set<String> expected = getExpectedAgentNames();
                     expected.removeAll(readyAgentNames);
                     System.err.println(
@@ -165,7 +193,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         if (message.getPerformative() == ACLMessage.INFORM
                 && MessageTypes.AGENT_READY.equals(message.getProtocol())) {
 
-            if (initializationService == null) return;
+            if (agentRegistry.isEmpty()) return;
             AgentReadyPayload payload = getMessageFactory()
                     .parsePayload(message, AgentReadyPayload.class);
 
@@ -174,7 +202,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                     ? payload.getLocalName()
                     : (message.getSender() != null ? message.getSender().getLocalName() : null);
 
-            if (readyName != null) {
+            if (readyName != null && getExpectedAgentNames().contains(readyName)) {
                 readyAgentNames.add(readyName);
                 System.out.println(
                         "[Dispatcher] Agent ready: " + readyName
@@ -225,7 +253,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             OrderAssignmentResult res = getMessageFactory()
                     .parsePayload(message, OrderAssignmentResult.class);
 
-            if (res != null) {
+            if (res != null && !draftPlanBuilt && pendingOrders.remove(message.getConversationId())) {
                 assignmentResults.add(res);
                 System.out.println(
                         "[Dispatcher] Received result for order " + res.getOrderId()
@@ -283,7 +311,9 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         schedulingStarted = true;
 
         try {
-            List<AID> orderAgents = findAgents(AgentType.ORDER);
+            List<AID> orderAgents = initializationService != null ? findAgents(AgentType.ORDER)
+                    : agentRegistry.stream().filter(a -> AgentType.ORDER.name().equals(a.getAgentType()))
+                    .map(a -> new AID(a.getLocalName(), AID.ISLOCALNAME)).toList();
             expectedOrderCount = orderAgents.size();
 
             if (expectedOrderCount == 0) {
@@ -302,13 +332,15 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
                         MessageTypes.START_SCHEDULING,
                         orderAid.getLocalName()
                 );
+                pendingOrders.add(request.getConversationId());
                 send(request);
             }
 
+            long version = revision;
             addBehaviour(new WakerBehaviour(this, SCHEDULING_TIMEOUT_MS) {
                 @Override
                 protected void onWake() {
-                    if (!draftPlanBuilt) {
+                    if (version == revision && !draftPlanBuilt) {
                         System.err.println(
                                 "[Dispatcher] Scheduling timeout reached. Collected "
                                         + assignmentResults.size() + "/" + expectedOrderCount + " results."
@@ -321,6 +353,9 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         } catch (Exception exception) {
             System.err.println("[Dispatcher] Failed to start scheduling: " + exception.getMessage());
             exception.printStackTrace();
+            if (initializationService == null) {
+                running.callback().accept(new PlanningCommand.Result(null, null, null, exception.toString()));
+            }
         }
     }
 
@@ -330,13 +365,15 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         }
         draftPlanBuilt = true;
 
-        InitializationData input = initializationService.getLastLoadedData();
+        PlanningCommand request = running;
+        InitializationData input = request == null ? initializationService.getLastLoadedData() : request.data();
         rental.begin(input, assignmentResults, plan -> {
             draftPlan = plan;
             finalPlan = plan;
             draftValidationResult = validationService.validatePlan(plan, input);
             plan.setStatus(draftValidationResult.isValid() ? "VALIDATED" : "INVALID");
-            exportReports(plan);
+            if (request == null) exportReports(plan);
+            else request.callback().accept(new PlanningCommand.Result(input, plan, null, null));
         });
     }
 

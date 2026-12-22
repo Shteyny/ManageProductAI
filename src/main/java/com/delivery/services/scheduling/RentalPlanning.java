@@ -148,6 +148,7 @@ public final class RentalPlanning {
     }
 
     public void releaseAll() {
+        data = null;
         pending = null;
         active.keySet().forEach(this::release);
     }

@@ -39,7 +39,7 @@ public class VehicleAgent extends AbstractDeliveryAgent {
         );
 
         notifyDispatcherReady(AgentType.VEHICLE);
-        notifyDispatcherVehicleAdded();
+        if (datasetSuffix().isEmpty()) notifyDispatcherVehicleAdded();
     }
 
     private void notifyDispatcherVehicleAdded() {

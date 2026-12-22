@@ -65,8 +65,9 @@ public class AgentDirectoryService {
 
         template.addServices(serviceTemplate);
 
-        DFAgentDescription[] results =
-                DFService.search(requester, template);
+        var constraints = new jade.domain.FIPAAgentManagement.SearchConstraints();
+        constraints.setMaxResults(-1L);
+        DFAgentDescription[] results = DFService.search(requester, template, constraints);
 
         List<AID> agents = new ArrayList<>();
 

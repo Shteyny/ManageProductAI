@@ -26,6 +26,17 @@ import java.util.Set;
  * Фабрика создания агентов системы доставки с поддержкой отката при сбое.
  */
 public class AgentFactory {
+    private final String suffix;
+
+    public AgentFactory() {
+        suffix = "";
+    }
+
+    // GUI keeps one optimizer and replaces only the agents for the current dataset.
+    public AgentFactory(long revision) {
+        suffix = "-run" + revision;
+    }
+
 
     public List<AgentRegistrationData> createAgents(
             ContainerController container,
@@ -73,10 +84,12 @@ public class AgentFactory {
                 ));
             }
 
-            registrations.add(createAgent(
-                    container, startedControllers, "optimizer", "main",
-                    OptimizerAgent.class, null, AgentType.OPTIMIZER
-            ));
+            if (suffix.isEmpty()) {
+                registrations.add(createAgent(
+                        container, startedControllers, "optimizer", "main",
+                        OptimizerAgent.class, null, AgentType.OPTIMIZER
+                ));
+            }
 
             return registrations;
 
@@ -103,7 +116,7 @@ public class AgentFactory {
     ) throws StaleProxyException {
 
         String localName = buildLocalName(prefix, id);
-        Object[] arguments = argument == null ? new Object[0] : new Object[]{argument};
+        Object[] arguments = argument == null ? new Object[0] : new Object[]{argument, suffix};
 
         AgentController controller = container.createNewAgent(
                 localName,
@@ -139,7 +152,7 @@ public class AgentFactory {
             throw new IllegalArgumentException("ID агента не должен быть пустым.");
         }
         String safeId = id.trim().replaceAll("[^a-zA-Z0-9_.-]", "_");
-        return prefix + "-" + safeId;
+        return prefix + "-" + safeId + suffix;
     }
 
     private void validateData(InitializationData data) {

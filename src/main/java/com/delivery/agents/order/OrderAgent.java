@@ -45,7 +45,7 @@ public class OrderAgent extends AbstractDeliveryAgent {
         );
 
         notifyDispatcherReady(AgentType.ORDER);
-        notifyDispatcherOrderAdded();
+        if (datasetSuffix().isEmpty()) notifyDispatcherOrderAdded();
     }
 
     private void notifyDispatcherOrderAdded() {

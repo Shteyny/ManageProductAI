@@ -33,6 +33,9 @@ launch() {
     local name=$1
     shift
     mkdir "$run/$name"
+    if [[ "$name" == sniffer-delivery ]]; then
+        echo 'preload=dispatcher;optimizer-*;order-*;vehicle-*;store-*;time-window-*' > "$run/$name/sniffer.properties"
+    fi
     ln -s "$root/data" "$run/$name/data"
     (
         cd "$run/$name"
@@ -58,7 +61,7 @@ wait_for_port 7781
 wait_for_port 7780
 launch client -Djade.local.port=15004 com.delivery.Main --gui --start --role=client --host=$host --port=1100
 launch sniffer-delivery jade.Boot -container -host "$host" -port 1100 -local-host "$host" -local-port 15005 \
-    -agents 'sniffer-delivery:jade.tools.sniffer.Sniffer(dispatcher)'
+    -agents 'sniffer-delivery:jade.tools.sniffer.Sniffer'
 launch sniffer-rental jade.Boot -container -host "$host" -port 1101 -local-host "$host" -local-port 15006 \
     -agents 'sniffer-rental:jade.tools.sniffer.Sniffer(rental-dispatcher)'
 for port in 15004 15005 15006; do wait_for_port "$port"; done

@@ -38,6 +38,11 @@ class PlatformTest {
                     assertTrue(ownPlan.data().getVehicles().stream().noneMatch(v -> v.rental != null));
                 }
                 var result = submit(dispatcher, data, null);
+                if (i == 1) {
+                    for (String name : new String[]{"store-S001", "vehicle-V0", "order-O0", "time-window-T0"}) {
+                        assertNotNull(main.getAgent(name + "-run1"));
+                    }
+                }
                 assertNull(result.optimization());
                 var costs = new com.delivery.services.cost.DeliveryCostService();
                 var cost = costs.calculate(result.plan(), result.data());
