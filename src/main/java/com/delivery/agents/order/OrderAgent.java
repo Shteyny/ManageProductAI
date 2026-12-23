@@ -1,6 +1,9 @@
 package com.delivery.agents.order;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.services.optimization.RouteAuction.Manifest;
+import com.delivery.services.optimization.RouteAuction;
+import com.delivery.services.optimization.RouteAuction.Offer;
 import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.enums.OrderStatus;
@@ -29,6 +32,19 @@ public class OrderAgent extends AbstractDeliveryAgent {
 
     private Order order;
     private OrderStatus status = OrderStatus.NEW;
+
+    @Override
+    protected Offer bid(RouteAuction auction) { return auction.orderBid(order); }
+
+    @Override
+    protected Runnable prepare(Manifest manifest) {
+        if (manifest.stops().isEmpty()) return () -> status = OrderStatus.UNPLACED;
+        if (manifest.stops().size() != 1) return null;
+        var stop = manifest.stops().get(0);
+        if (!order.getId().equals(stop.getOrderId()) || !order.getStoreId().equals(stop.getStoreId())
+                || order.getQuantity() != stop.getQuantity()) return null;
+        return () -> status = OrderStatus.ASSIGNED;
+    }
 
     @Override
     protected void onStart() throws Exception {

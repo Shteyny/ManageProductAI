@@ -3,7 +3,20 @@
 set -euo pipefail
 cd -P "$(dirname "$0")"
 root=$PWD
-host=127.0.0.1
+host=${JADE_HOST:-}
+mapfile -t interfaces < <(ip -o -4 addr show up scope global | awk '{split($4,a,"/"); print $2, a[1]}')
+fallback=
+for entry in "${interfaces[@]}"; do
+    read -r device address <<< "$entry"
+    if [[ -n $host ]]; then
+        if [[ $address == "$host" ]]; then fallback=$address; break; fi
+    elif [[ $address =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; then
+        if [[ -e /sys/class/net/$device/device ]]; then fallback=$address; break; fi
+        if [[ -z $fallback ]]; then fallback=$address; fi
+    fi
+done
+host=${fallback:?Укажите в JADE_HOST локальный IPv4-адрес сетевого адаптера}
+echo "Сервер доставки JADE $host:1100, аренда $host:1101"
 : "${DISPLAY:?Запустите скрипт из графического сеанса}"
 for port in 1100 1101 7780 7781 15004 15005 15006; do
     if ss -H -ltn "sport = :$port" | grep -q LISTEN; then
@@ -57,13 +70,15 @@ launch rental -Djade.platform.id=rental -Djade.rma=true -Djade.mtp.url=http://$h
 launch delivery -Djade.platform.id=delivery -Djade.rma=true -Djade.mtp.url=http://$host:7780/acc \
     -Drental.platform.id=rental -Drental.mtp.url=http://$host:7781/acc \
     com.delivery.Main --gui --start --remote-rental --host=$host --port=1100
+wait_for_port 1100
+wait_for_port 1101
 wait_for_port 7781
 wait_for_port 7780
 launch client -Djade.local.port=15004 com.delivery.Main --gui --start --role=client --host=$host --port=1100
 launch sniffer-delivery jade.Boot -container -host "$host" -port 1100 -local-host "$host" -local-port 15005 \
     -agents 'sniffer-delivery:jade.tools.sniffer.Sniffer'
 launch sniffer-rental jade.Boot -container -host "$host" -port 1101 -local-host "$host" -local-port 15006 \
-    -agents 'sniffer-rental:jade.tools.sniffer.Sniffer(rental-dispatcher)'
+    -agents 'sniffer-rental:jade.tools.sniffer.Sniffer(rental-*)'
 for port in 15004 15005 15006; do wait_for_port "$port"; done
 echo 'Окна запущены. Для остановки всех процессов нажмите Ctrl+C.'
 wait

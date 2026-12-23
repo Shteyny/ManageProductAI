@@ -40,6 +40,8 @@ public class JadeContainerManager {
                 config.getPlatformPort(),
                 config.isMainContainer() ? System.getProperty("jade.platform.id") : null
         );
+        // JADE publishes this address for callbacks from the other containers.
+        profile.setParameter(Profile.LOCAL_HOST, localAddress());
         profile.setParameter(Profile.MAIN, Boolean.toString(config.isMainContainer()));
         profile.setParameter(Profile.GUI, Boolean.toString(
                 config.isMainContainer() && Boolean.getBoolean("jade.rma")));
@@ -73,6 +75,19 @@ public class JadeContainerManager {
                     "[JADE] Client agent container connected to "
                             + config.getPlatformHost() + ":" + config.getPlatformPort()
             );
+        }
+    }
+
+    private String localAddress() {
+        if (config.isMainContainer()) return config.getPlatformHost();
+        String override = System.getProperty("jade.local.host");
+        if (override != null && !override.isBlank()) return override;
+        // Ask the OS which local interface routes to the server without sending a packet.
+        try (var socket = new java.net.DatagramSocket()) {
+            socket.connect(java.net.InetAddress.getByName(config.getPlatformHost()), config.getPlatformPort());
+            return socket.getLocalAddress().getHostAddress();
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException("Не удалось определить адрес клиента JADE", error);
         }
     }
 

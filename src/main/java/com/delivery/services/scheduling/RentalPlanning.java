@@ -97,6 +97,90 @@ public final class RentalPlanning {
         done.accept(plan);
     }
 
+    private final Set<String> alternatives = new HashSet<>();
+    private Runnable bidsReady;
+    private InitializationData auctionData;
+
+    // Reserve competing offers only for the duration of the auction. Existing contracts
+    // stay valid until all parties confirm their new assignments.
+    public void requestAlternatives(DeliveryPlan plan, InitializationData input, Runnable ready) {
+        auctionData = input;
+        bidsReady = ready;
+        // Retry transport discovery for orders that still have a delivery slot.
+        var occupied = new HashSet<String>();
+        for (var route : plan.getRoutes())
+            for (var stop : route.getAssignments()) occupied.add(stop.getTimeWindowId());
+        for (var pendingOrder : plan.getUnassignedOrders()) {
+            var order = input.getOrders().stream().filter(o -> o.getId().equals(pendingOrder.getOrderId()))
+                    .findFirst().orElseThrow();
+            int budget = input.getTimeWindows().stream().filter(w -> !occupied.contains(w.getId()))
+                    .filter(w -> w.getStoreId() == null || w.getStoreId().equals(order.getStoreId()))
+                    .mapToInt(FleetPlanner::pickupBudget).max().orElse(0);
+            if (budget <= 0 || end <= System.currentTimeMillis()) continue;
+            try {
+                var dispatcher = RentalProtocol.find(agent);
+                if (dispatcher == null) break;
+                String id = UUID.randomUUID().toString();
+                var request = new RentalRequest(id, start, end, order.getQuantity(), order.volume,
+                        order.category, order.location, budget);
+                alternatives.add(id);
+                active.put(id, dispatcher);
+                RENTAL_REQUEST.send(agent, dispatcher, id, request);
+            } catch (Exception ex) {
+                System.err.println("Rental retry unavailable: " + ex);
+            }
+        }
+        input.setVehicles(new ArrayList<>(input.getVehicles()));
+        for (var route : plan.getRoutes()) {
+            var current = input.getVehicles().stream().filter(v -> v.getId().equals(route.getVehicleId()))
+                    .findFirst().orElseThrow();
+            if (current.rental == null || route.getAssignments().isEmpty()) continue;
+            var stops = route.getAssignments();
+            var orders = input.getOrders().stream().filter(o -> stops.stream()
+                    .anyMatch(s -> s.getOrderId().equals(o.getId()))).toList();
+            try {
+                AID dispatcher = active.get(current.rental.contractId());
+                if (dispatcher == null) continue;
+                String id = UUID.randomUUID().toString();
+                var request = new RentalRequest(id, current.rental.start(), current.rental.end(),
+                        stops.stream().mapToDouble(OrderAssignmentResult::getQuantity).sum(),
+                        orders.stream().mapToDouble(o -> o.volume).sum(),
+                        orders.stream().map(o -> o.category).filter(Objects::nonNull).findFirst().orElse(null),
+                        orders.stream().map(o -> o.location).filter(Objects::nonNull).findFirst().orElse(null),
+                        stops.stream().mapToInt(s -> FleetPlanner.pickupBudget(s.getWindowStart(), s.getWindowEnd()))
+                                .min().orElse(0));
+                alternatives.add(id);
+                active.put(id, dispatcher);
+                RENTAL_REQUEST.send(agent, dispatcher, id, request);
+            } catch (RuntimeException ex) {
+                System.err.println("Alternative unavailable: " + ex);
+            }
+        }
+        if (alternatives.isEmpty()) finishBids();
+        else agent.addBehaviour(new WakerBehaviour(agent, 7000) {
+            protected void onWake() {
+                if (bidsReady == ready) finishBids();
+            }
+        });
+    }
+
+    private void finishBids() {
+        alternatives.forEach(this::release);
+        alternatives.clear();
+        Runnable callback = bidsReady;
+        bidsReady = null;
+        auctionData = null;
+        callback.run();
+    }
+
+    public void retain(DeliveryPlan plan, InitializationData input) {
+        input.getVehicles().removeIf(v -> {
+            if (v.rental == null || plan.getRoutes().stream().anyMatch(r -> r.getVehicleId().equals(v.getId()))) return false;
+            release(v.rental.contractId());
+            return true;
+        });
+    }
+
     public void receive(ACLMessage message) {
         String id = message.getConversationId();
         if (!message.getSender().equals(active.get(id))) return;
@@ -105,7 +189,8 @@ public final class RentalPlanning {
             active.remove(id);
             return;
         }
-        if (!id.equals(pending)) return;
+        boolean alternative = alternatives.contains(id);
+        if (!alternative && !id.equals(pending)) return;
         if (RENTAL_OFFER.matches(message)) {
             var offer = new MessageFactory().parsePayload(message, RentalOffer.class);
             if (!id.equals(offer.contractId())) return;
@@ -118,14 +203,20 @@ public final class RentalPlanning {
             car.pickupMinutes = offer.pickupMinutes();
             car.rental = offer;
             car.setAvailable(true);
-            data.getVehicles().add(car);
+            var target = alternative ? auctionData : data;
+            if (target.getVehicles().stream().anyMatch(v -> v.getId().equals(car.getId()))) release(id);
+            else target.getVehicles().add(car);
             agent.addBehaviour(new WakerBehaviour(agent, Math.max(1, end - System.currentTimeMillis())) {
                 protected void onWake() { release(id); }
             });
         } else if (RENTAL_REJECTED.matches(message)) active.remove(id);
         else return;
-        pending = null;
-        advance();
+        if (alternatives.remove(id)) {
+            if (alternatives.isEmpty()) finishBids();
+        } else {
+            pending = null;
+            advance();
+        }
     }
 
     private void release(String id) {
@@ -148,6 +239,9 @@ public final class RentalPlanning {
     }
 
     public void releaseAll() {
+        alternatives.clear();
+        bidsReady = null;
+        auctionData = null;
         data = null;
         pending = null;
         active.keySet().forEach(this::release);

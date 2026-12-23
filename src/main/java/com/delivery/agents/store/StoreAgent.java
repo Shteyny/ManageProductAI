@@ -1,6 +1,7 @@
 package com.delivery.agents.store;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.services.optimization.RouteAuction.Manifest;
 import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.Store;
@@ -16,6 +17,14 @@ import jade.lang.acl.ACLMessage;
 public class StoreAgent extends AbstractDeliveryAgent {
 
     private Store store;
+
+    @Override
+    protected Runnable prepare(Manifest manifest) {
+        for (var stop : manifest.stops()) {
+            if (!store.getId().equals(stop.getStoreId()) || stop.getQuantity() <= 0) return null;
+        }
+        return () -> { };
+    }
 
     @Override
     protected void onStart() throws Exception {

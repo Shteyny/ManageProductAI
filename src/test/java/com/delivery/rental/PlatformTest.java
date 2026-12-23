@@ -59,14 +59,62 @@ class PlatformTest {
                 if (i == 5) assertEquals("REEFER", cars.get(0).category);
                 var optimized = submit(dispatcher, result.data(), result.plan());
                 assertNotNull(optimized.optimization());
+                assertTrue(optimized.optimization().getSummary().contains("confirmed="));
+                assertTrue(costs.calculate(optimized.plan(), optimized.data()).total().compareTo(cost.total()) <= 0);
+                assertTrue(optimized.data().getVehicles().stream().filter(v -> v.rental != null)
+                        .allMatch(v -> optimized.plan().getRoutes().stream().anyMatch(r -> v.getId().equals(r.getVehicleId()))));
                 assertEquals(original, new ObjectMapper().writeValueAsString(result.plan()));
                 assertNotSame(result.plan(), optimized.plan());
             }
+            // Force a costly baseline regardless of which vehicle won initial scheduling.
+            var choice = new ObjectMapper().readValue(new File("data/input/scenarios/02.json"), InitializationData.class);
+            choice.getOrders().remove(1);
+            choice.getVehicles().get(1).setAvailable(true);
+            choice.getVehicles().get(1).setCostPerKm(5);
+            var initial = submit(dispatcher, choice, null);
+            var route = initial.plan().getRoutes().get(0);
+            route.setVehicleId("V0");
+            route.getAssignments().get(0).setVehicleId("V0");
+            var cheaper = submit(dispatcher, initial.data(), initial.plan());
+            assertEquals("V1", cheaper.plan().getRoutes().get(0).getVehicleId());
+            assertEquals(5.0, cheaper.optimization().getFinalScore().getW());
+            assertEquals(1, cheaper.optimization().getAcceptedImprovements());
+            assertEquals("V0", route.getVehicleId());
+            var repeat = submit(dispatcher, cheaper.data(), cheaper.plan());
+            assertEquals(0, repeat.optimization().getAcceptedImprovements());
+
+            // Adding a delivery takes priority over the old cost, even if a new route is needed.
+            var partial = new ObjectMapper().readValue(new File("data/input/scenarios/02.json"), InitializationData.class);
+            partial.getVehicles().get(1).setAvailable(true);
+            partial.getVehicles().forEach(v -> v.setCostPerKm(100));
+            var full = submit(dispatcher, partial, null);
+            var waiting = full.plan().getRoutes().remove(0).getAssignments().get(0);
+            waiting.setStatus(com.delivery.domain.enums.OrderStatus.UNPLACED);
+            waiting.setVehicleId(null);
+            waiting.setTimeWindowId(null);
+            full.plan().addUnassignedOrder(waiting);
+            var placed = submit(dispatcher, full.data(), full.plan());
+            assertTrue(placed.plan().getUnassignedOrders().isEmpty());
+            assertEquals(2, placed.plan().getRoutes().size());
+            assertEquals(1, full.plan().getUnassignedOrders().size());
+
+            var limited = new ObjectMapper().readValue(new File("data/input/scenarios/02.json"), InitializationData.class);
+            limited.getTimeWindows().remove(1);
+            var blocked = submit(dispatcher, limited, null);
+            var optimizedBlocked = submit(dispatcher, blocked.data(), blocked.plan());
+            assertEquals(1, optimizedBlocked.plan().getUnassignedOrders().size());
+            assertEquals(blocked.plan().getUnassignedOrders().get(0).getOrderId(),
+                    optimizedBlocked.plan().getUnassignedOrders().get(0).getOrderId());
+            assertEquals(1, optimizedBlocked.plan().getRoutes().size());
+
             var impossible = new ObjectMapper().readValue(new File("data/input/scenarios/05.json"), InitializationData.class);
             impossible.getOrders().get(0).category = "NO_MATCH";
             var refused = submit(dispatcher, impossible, null);
             assertEquals(1, refused.plan().getUnassignedOrders().size());
             assertTrue(refused.plan().getRoutes().isEmpty());
+            var stillRefused = submit(dispatcher, refused.data(), refused.plan());
+            assertEquals(1, stillRefused.plan().getUnassignedOrders().size());
+            assertTrue(stillRefused.plan().getRoutes().isEmpty());
         } finally {
             remote.kill();
             main.kill();

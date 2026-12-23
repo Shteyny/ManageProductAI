@@ -1,6 +1,9 @@
 package com.delivery.agents.vehicle;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.services.optimization.RouteAuction.Manifest;
+import com.delivery.services.optimization.RouteAuction;
+import com.delivery.services.optimization.RouteAuction.Offer;
 import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.Vehicle;
@@ -23,6 +26,31 @@ public class VehicleAgent extends AbstractDeliveryAgent {
     private Vehicle vehicle;
     private double remainingCapacity;
     private final Map<String, Double> reservedByOrder = new HashMap<>();
+
+    @Override
+    protected Offer bid(RouteAuction auction) { return auction.vehicleBid(vehicle); }
+
+    @Override
+    protected Runnable prepare(Manifest manifest) {
+        var next = new HashMap<String, Double>();
+        double load = 0, volume = 0;
+        for (int i = 0; i < manifest.stops().size(); i++) {
+            var stop = manifest.stops().get(i);
+            var order = manifest.orders().get(i);
+            if (!vehicle.getAvailable() || !vehicle.getId().equals(stop.getVehicleId())
+                    || !vehicle.supports(order) || next.put(stop.getOrderId(), stop.getQuantity()) != null
+                    || vehicle.rental != null && vehicle.rental.end() <= System.currentTimeMillis()) return null;
+            load += stop.getQuantity();
+            volume += order.volume;
+        }
+        if (load > vehicle.getCapacity() || volume > vehicle.volume) return null;
+        double free = vehicle.getCapacity() - load;
+        return () -> {
+            reservedByOrder.clear();
+            reservedByOrder.putAll(next);
+            remainingCapacity = free;
+        };
+    }
 
     @Override
     protected void onStart() throws Exception {

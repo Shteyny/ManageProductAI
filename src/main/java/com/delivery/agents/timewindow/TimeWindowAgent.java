@@ -1,6 +1,7 @@
 package com.delivery.agents.timewindow;
 
 import com.delivery.agents.base.AbstractDeliveryAgent;
+import com.delivery.services.optimization.RouteAuction.Manifest;
 import com.delivery.communication.MessageTypes;
 import com.delivery.domain.enums.AgentType;
 import com.delivery.domain.model.TimeWindow;
@@ -17,6 +18,18 @@ public class TimeWindowAgent extends AbstractDeliveryAgent {
 
     private TimeWindow timeWindow;
     private String reservedOrderId;
+
+    @Override
+    protected Runnable prepare(Manifest manifest) {
+        if (manifest.stops().isEmpty()) return () -> reservedOrderId = null;
+        if (manifest.stops().size() != 1) return null;
+        var stop = manifest.stops().get(0);
+        if (!timeWindow.getId().equals(stop.getTimeWindowId())
+                || !timeWindow.getStart().equals(stop.getWindowStart())
+                || !timeWindow.getEnd().equals(stop.getWindowEnd())
+                || timeWindow.getStoreId() != null && !timeWindow.getStoreId().equals(stop.getStoreId())) return null;
+        return () -> reservedOrderId = stop.getOrderId();
+    }
 
     @Override
     protected void onStart() throws Exception {

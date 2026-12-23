@@ -193,7 +193,7 @@ public class OptimizationService {
         return null;
     }
 
-    private DeliveryPlan copyPlan(DeliveryPlan source) {
+    public static DeliveryPlan copyPlan(DeliveryPlan source) {
         if (source == null) {
             return null;
         }

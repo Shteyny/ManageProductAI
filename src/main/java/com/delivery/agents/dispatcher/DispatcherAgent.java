@@ -88,7 +88,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             replaceDataset(command);
         } else {
             optimizationCompleted = false;
-            requestPlanOptimization(command.baseline(), command.data());
+            rental.requestAlternatives(command.baseline(), command.data(),
+                    () -> requestPlanOptimization(command.baseline(), command.data()));
         }
     }
 
@@ -269,6 +270,11 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             return;
         }
 
+        if (message.getPerformative() == ACLMessage.FAILURE && optimizationId != null
+                && optimizationId.equals(message.getConversationId())) {
+            optimizationFailure();
+            return;
+        }
         if (message.getPerformative() == ACLMessage.INFORM
                 && MessageTypes.OPTIMIZE_PLAN.equals(message.getProtocol())) {
 
@@ -379,6 +385,14 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
 
     private void requestPlanOptimization(DeliveryPlan plan, InitializationData data) {
         try {
+            var factory = new AgentFactory(revision);
+            for (Vehicle v : data.getVehicles()) {
+                if (v.rental != null && !getExpectedAgentNames().contains(factory.buildLocalName("vehicle", v.getId()))) {
+                    agentRegistry.add(factory.addRental(getContainerController(), v));
+                }
+            }
+            var request = new OptimizationRequest(plan, data);
+            request.setSuffix("-run" + revision);
             List<AID> optimizers = findAgents(AgentType.OPTIMIZER);
             if (optimizers.isEmpty()) {
                 System.err.println("[Dispatcher] No OPTIMIZER agent found in DF. Skipping optimization.");
@@ -390,7 +404,7 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
             ACLMessage optRequest = getMessageFactory().createRequest(
                     optimizers.get(0),
                     MessageTypes.OPTIMIZE_PLAN,
-                    new OptimizationRequest(plan, data)
+                    request
             );
             optimizationId = optRequest.getConversationId();
             send(optRequest);
@@ -411,9 +425,25 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         }
     }
 
+    private void settleRentals(DeliveryPlan selected) {
+        var factory = new AgentFactory(revision);
+        var data = running.data();
+        for (Vehicle v : data.getVehicles()) {
+            if (v.rental == null || selected.getRoutes().stream().anyMatch(r -> r.getVehicleId().equals(v.getId()))) continue;
+            String name = factory.buildLocalName("vehicle", v.getId());
+            if (agentRegistry.removeIf(entry -> name.equals(entry.getLocalName()))) {
+                readyAgentNames.remove(name);
+                try { getContainerController().getAgent(name).kill(); }
+                catch (jade.wrapper.ControllerException error) { System.err.println(error); }
+            }
+        }
+        rental.retain(selected, data);
+    }
+
     private void optimizationFailure() {
+        settleRentals(running.baseline());
         optimizationId = null;
-        running.callback().accept(new PlanningCommand.Result(null, null, null, "Оптимизатор недоступен"));
+        running.callback().accept(new PlanningCommand.Result(null, null, null, "Не удалось согласовать план. Сохранён предыдущий вариант."));
     }
 
     private synchronized void onOptimizationFinished(OptimizationResult result) {
@@ -423,6 +453,8 @@ public class DispatcherAgent extends AbstractDeliveryAgent {
         optimizationCompleted = true;
         this.optimizationResult = result;
         finalPlan = result.getOptimizedPlan();
+        optimizationId = null;
+        settleRentals(finalPlan);
         running.callback().accept(new PlanningCommand.Result(running.data(), finalPlan, result, null));
     }
 

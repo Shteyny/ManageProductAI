@@ -135,6 +135,11 @@ public class AgentFactory {
         );
     }
 
+    public AgentRegistrationData addRental(ContainerController container, Vehicle vehicle) throws StaleProxyException {
+        return createAgent(container, new ArrayList<>(), "vehicle", vehicle.getId(),
+                VehicleAgent.class, vehicle, AgentType.VEHICLE);
+    }
+
     private void rollbackStartedAgents(List<AgentController> controllers) {
         for (int i = controllers.size() - 1; i >= 0; i--) {
             AgentController controller = controllers.get(i);
@@ -147,7 +152,7 @@ public class AgentFactory {
         }
     }
 
-    private String buildLocalName(String prefix, String id) {
+    public String buildLocalName(String prefix, String id) {
         if (id == null || id.trim().isEmpty()) {
             throw new IllegalArgumentException("ID агента не должен быть пустым.");
         }

@@ -548,7 +548,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
         try {
             var snapshot = new ObjectMapper().convertValue(currentData, InitializationData.class);
             var controller = activeContainerManager.getContainer().getAgent("dispatcher");
-            var command = new PlanningCommand(snapshot, manual ? baseline : null, result ->
+            var command = new PlanningCommand(snapshot, manual ? currentPlan : null, result ->
                     SwingUtilities.invokeLater(() -> {
                         if (version != revision) return;
                         if (result.error() != null) {
@@ -578,7 +578,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
                         updateMetricsLabel(currentOptimization);
                         statusLabel.setText(status + " · " + cost.total() + " ₽ · без назначения "
                                 + currentPlan.getUnassignedOrders().size());
-                        optimize.setEnabled(currentValidation.isValid() && currentPlan.getUnassignedOrders().isEmpty());
+                        optimize.setEnabled(currentValidation.isValid() && !currentData.getOrders().isEmpty());
                     }));
             controller.putO2AObject(command, false);
             statusLabel.setText(manual ? "Оптимизация…" : "Планирование…");
@@ -590,7 +590,8 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
     }
 
     private List<String> orderIds(DeliveryPlan plan) {
-        return plan.getRoutes().stream().flatMap(route -> route.getAssignments().stream())
+        var assigned = plan.getRoutes().stream().flatMap(route -> route.getAssignments().stream());
+        return java.util.stream.Stream.concat(assigned, plan.getUnassignedOrders().stream())
                 .map(OrderAssignmentResult::getOrderId).sorted().toList();
     }
 
@@ -716,6 +717,7 @@ public class DeliveryGuiFrame extends JFrame implements GuiSyncBridge.ServerEven
             metricsLabel.setText("Целевая функция F: —");
             return;
         }
+        appendLog("[ACL] " + opt.getSummary());
         ObjectiveScoreBreakdown f = opt.getFinalScore();
         metricsLabel.setText(String.format(
                 Locale.ROOT,

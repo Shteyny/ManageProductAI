@@ -6,6 +6,9 @@ import com.delivery.domain.model.DeliveryPlan;
  * Запрос агенту оптимизации на улучшение допустимого плана доставки.
  */
 public class OptimizationRequest {
+    private String suffix = "";
+    public String getSuffix() { return suffix; }
+    public void setSuffix(String suffix) { this.suffix = suffix; }
     private DeliveryPlan plan;
     private InitializationData data;
 

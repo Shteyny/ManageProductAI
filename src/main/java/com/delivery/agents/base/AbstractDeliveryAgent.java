@@ -12,6 +12,9 @@ import jade.domain.FIPAException;
 import jade.lang.acl.ACLMessage;
 
 import java.util.List;
+import com.delivery.dto.OptimizationRequest;
+import com.delivery.services.optimization.RouteAuction;
+import static com.delivery.services.optimization.RouteAuction.*;
 
 /**
  * Общая базовая точка для агентов системы доставки.
@@ -39,7 +42,7 @@ public abstract class AbstractDeliveryAgent extends Agent {
                 ACLMessage message = receive();
                 if (message != null) {
                     try {
-                        handleAclMessage(message);
+                        if (!negotiate(message)) handleAclMessage(message);
                     } catch (Exception exception) {
                         System.err.println(
                                 "[ACL] Error handling message in agent "
@@ -176,6 +179,44 @@ public abstract class AbstractDeliveryAgent extends Agent {
         String suffix = datasetSuffix();
         if (suffix.isEmpty() || type == AgentType.DISPATCHER) return found;
         return found.stream().filter(a -> a.getLocalName().endsWith(suffix)).toList();
+    }
+
+    private String preparedId;
+    private Runnable preparedChange;
+
+    protected Offer bid(RouteAuction auction) { return null; }
+    protected Runnable prepare(Manifest manifest) { return null; }
+
+    private boolean negotiate(ACLMessage message) {
+        if (!new AID("optimizer-main", AID.ISLOCALNAME).equals(message.getSender())) return false;
+        String protocol = message.getProtocol();
+        String id = message.getConversationId();
+        if (BID.equals(protocol)) {
+            if (message.getPerformative() == ACLMessage.CFP) {
+                var input = messageFactory.parsePayload(message, OptimizationRequest.class);
+                Offer offer = bid(new RouteAuction(input));
+                send(messageFactory.createReply(message, offer == null ? ACLMessage.REFUSE : ACLMessage.PROPOSE,
+                        offer == null ? "No feasible improvement" : offer));
+            }
+            return true;
+        }
+        if (PREPARE.equals(protocol) && message.getPerformative() == ACLMessage.REQUEST) {
+            preparedChange = prepare(messageFactory.parsePayload(message, Manifest.class));
+            preparedId = id;
+            send(messageFactory.createReply(message, preparedChange == null ? ACLMessage.REFUSE : ACLMessage.AGREE,
+                    getLocalName()));
+            return true;
+        }
+        if (id != null && id.equals(preparedId) && (COMMIT.equals(protocol) || CANCEL.equals(protocol))) {
+            if (COMMIT.equals(protocol) && preparedChange != null) {
+                preparedChange.run();
+                send(messageFactory.createReply(message, ACLMessage.CONFIRM, getLocalName()));
+            }
+            preparedChange = null;
+            preparedId = null;
+            return true;
+        }
+        return false;
     }
 
     protected abstract void onStart() throws Exception;
