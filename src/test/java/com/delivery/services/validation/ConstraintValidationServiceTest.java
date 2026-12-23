@@ -9,6 +9,9 @@ import com.delivery.domain.model.TimeWindow;
 import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.InitializationData;
 import com.delivery.dto.OrderAssignmentResult;
+import com.delivery.services.scheduling.FleetPlanner;
+import com.delivery.services.scheduling.SchedulingService;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -67,6 +70,33 @@ class ConstraintValidationServiceTest {
         DeliveryPlan plan = new DeliveryPlan("PLAN-1", "DRAFT");
         plan.addRoute(route);
         return plan;
+    }
+
+    @Test
+    void skipsOverlappingWindowAndAllowsAdjacentWindowForSameVehicle() {
+        var data = sampleData(100, "09:00", "12:00");
+        Order second = new Order();
+        second.setId("O002");
+        second.setStoreId("S001");
+        second.setQuantity(10);
+        data.setOrders(List.of(data.getOrders().get(0), second));
+        TimeWindow conflict = new TimeWindow();
+        conflict.setId("TW002");
+        conflict.setStart("10:00");
+        conflict.setEnd("11:00");
+        TimeWindow adjacent = new TimeWindow();
+        adjacent.setId("TW003");
+        adjacent.setStart("12:00");
+        adjacent.setEnd("13:00");
+        data.setTimeWindows(List.of(data.getTimeWindows().get(0), conflict, adjacent));
+
+        var assignments = new FleetPlanner().assign(data, Map.of());
+        assertEquals("TW003", assignments.get(1).getTimeWindowId());
+        var plan = new SchedulingService().createDraftPlan(assignments);
+        assertTrue(service.validatePlan(plan, data).isValid());
+        assignments.get(1).setTimeWindowId("TW002");
+        assertTrue(service.validatePlan(plan, data).getViolations().stream()
+                .anyMatch(v -> "VEHICLE_WINDOW_OVERLAP".equals(v.getCode())));
     }
 
     @Test

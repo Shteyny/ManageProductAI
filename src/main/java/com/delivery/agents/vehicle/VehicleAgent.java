@@ -12,6 +12,8 @@ import com.delivery.dto.VehicleReservationResponse;
 import jade.core.AID;
 import jade.lang.acl.ACLMessage;
 
+import com.delivery.services.scheduling.VehicleCalendar;
+import java.time.LocalTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,7 @@ public class VehicleAgent extends AbstractDeliveryAgent {
 
     @Override
     protected Runnable prepare(Manifest manifest) {
+        var calendar = new VehicleCalendar();
         var next = new HashMap<String, Double>();
         double load = 0, volume = 0;
         for (int i = 0; i < manifest.stops().size(); i++) {
@@ -40,6 +43,9 @@ public class VehicleAgent extends AbstractDeliveryAgent {
             if (!vehicle.getAvailable() || !vehicle.getId().equals(stop.getVehicleId())
                     || !vehicle.supports(order) || next.put(stop.getOrderId(), stop.getQuantity()) != null
                     || vehicle.rental != null && vehicle.rental.end() <= System.currentTimeMillis()) return null;
+            if (stop.getWindowStart() == null || stop.getWindowEnd() == null) return null;
+            if (!calendar.reserve(LocalTime.parse(stop.getWindowStart().trim()),
+                    LocalTime.parse(stop.getWindowEnd().trim()))) return null;
             load += stop.getQuantity();
             volume += order.volume;
         }

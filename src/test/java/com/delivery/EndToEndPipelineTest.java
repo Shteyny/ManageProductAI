@@ -88,8 +88,8 @@ class EndToEndPipelineTest {
         TimeWindow tw3 = new TimeWindow();
         tw3.setId("TW003");
         tw3.setStoreId("S002");
-        tw3.setStart("10:00");
-        tw3.setEnd("11:00");
+        tw3.setStart("12:00");
+        tw3.setEnd("13:00");
 
         InitializationData data = new InitializationData();
         data.setStores(List.of(s1, s2));

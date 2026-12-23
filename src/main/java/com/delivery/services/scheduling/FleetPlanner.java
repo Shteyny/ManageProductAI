@@ -3,6 +3,7 @@ package com.delivery.services.scheduling;
 import com.delivery.domain.enums.OrderStatus;
 import com.delivery.domain.model.*;
 import com.delivery.dto.*;
+import java.time.LocalTime;
 import java.util.*;
 
 public class FleetPlanner {
@@ -23,7 +24,11 @@ public class FleetPlanner {
         for (int i = 0; i < vehicles.size(); i++) {
             remainingCap[i] = vehicles.get(i).getCapacity();
         }
-        boolean[] windowUsed = new boolean[windows.size()];
+        Set<String> usedWindows = new HashSet<>();
+        Map<String, VehicleCalendar> calendars = new HashMap<>();
+        for (Vehicle vehicle : vehicles) {
+            calendars.put(vehicle.getId(), new VehicleCalendar());
+        }
 
         List<Order> orders = new ArrayList<>(data.getOrders());
         orders.sort(Comparator.comparing(order -> !agreed.containsKey(order.getId())));
@@ -35,42 +40,49 @@ public class FleetPlanner {
             res.setQuantity(order.getQuantity());
             res.setPriority(order.getPriority());
 
-            int chosenWindow = -1;
-            for (int j = 0; j < windows.size(); j++) {
-                TimeWindow tw = windows.get(j);
-                if (pickupBudget(tw) > 0 && !windowUsed[j] && (tw.getStoreId() == null || tw.getStoreId().equals(order.getStoreId()))) {
-                    if (chosenWindow < 0) chosenWindow = j;
-                    if (preferred == null || tw.getId().equals(preferred.getTimeWindowId())) {
-                        chosenWindow = j;
-                        break;
-                    }
-                }
-            }
-
-            if (chosenWindow >= 0) {
-                res.setWindowStart(windows.get(chosenWindow).getStart());
-                res.setWindowEnd(windows.get(chosenWindow).getEnd());
-            }
+            TimeWindow chosenWindow = null;
             int chosenVehicle = -1;
-            for (int i = 0; i < vehicles.size(); i++) {
-                Vehicle candidate = vehicles.get(i);
-                if (chosenWindow >= 0 && candidate.pickupMinutes <= pickupBudget(windows.get(chosenWindow))
-                        && remainingCap[i] >= order.getQuantity() && candidate.supports(order)
-                        && volume[i] + order.volume <= candidate.volume) {
-                    if (chosenVehicle < 0) chosenVehicle = i;
-                    if (preferred == null || candidate.getId().equals(preferred.getVehicleId())) {
+            int bestRank = -1;
+            int rentalBudget = 0;
+            for (TimeWindow window : windows) {
+                if (usedWindows.contains(window.getId())) continue;
+                if (window.getStoreId() != null && !window.getStoreId().equals(order.getStoreId())) continue;
+                int budget = pickupBudget(window);
+                if (budget <= 0) continue;
+                // Если собственная машина не найдена, запросим аренду для самого длинного окна.
+                if (budget > rentalBudget) {
+                    rentalBudget = budget;
+                    res.setWindowStart(window.getStart());
+                    res.setWindowEnd(window.getEnd());
+                }
+                LocalTime start = LocalTime.parse(window.getStart().trim());
+                LocalTime end = LocalTime.parse(window.getEnd().trim());
+                for (int i = 0; i < vehicles.size(); i++) {
+                    Vehicle candidate = vehicles.get(i);
+                    if (candidate.pickupMinutes > budget || remainingCap[i] < order.getQuantity()
+                            || !candidate.supports(order) || volume[i] + order.volume > candidate.volume
+                            || !calendars.get(candidate.getId()).isFree(start, end)) continue;
+
+                    int rank = 0;
+                    if (preferred != null) {
+                        if (window.getId().equals(preferred.getTimeWindowId())) rank += 2;
+                        if (candidate.getId().equals(preferred.getVehicleId())) rank++;
+                    }
+                    if (rank > bestRank) {
+                        bestRank = rank;
+                        chosenWindow = window;
                         chosenVehicle = i;
-                        break;
                     }
                 }
             }
 
-            if (chosenVehicle >= 0 && chosenWindow >= 0) {
+            if (chosenVehicle >= 0) {
                 remainingCap[chosenVehicle] -= order.getQuantity();
                 volume[chosenVehicle] += order.volume;
-                windowUsed[chosenWindow] = true;
+                usedWindows.add(chosenWindow.getId());
                 Vehicle v = vehicles.get(chosenVehicle);
-                TimeWindow tw = windows.get(chosenWindow);
+                TimeWindow tw = chosenWindow;
+                calendars.get(v.getId()).reserve(LocalTime.parse(tw.getStart().trim()), LocalTime.parse(tw.getEnd().trim()));
                 res.setStatus(OrderStatus.ASSIGNED);
                 res.setVehicleId(v.getId());
                 res.setTimeWindowId(tw.getId());
@@ -79,7 +91,7 @@ public class FleetPlanner {
                 res.setReason("Назначено");
             } else {
                 res.setStatus(OrderStatus.UNPLACED);
-                res.setReason(chosenWindow < 0 ? "Нет окна" : "Нет транспорта");
+                res.setReason(rentalBudget == 0 ? "Нет окна" : "Нет транспорта");
             }
 
             results.add(res);

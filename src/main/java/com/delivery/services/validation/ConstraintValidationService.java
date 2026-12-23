@@ -9,6 +9,7 @@ import com.delivery.domain.model.Vehicle;
 import com.delivery.dto.InitializationData;
 import com.delivery.dto.OrderAssignmentResult;
 
+import com.delivery.services.scheduling.VehicleCalendar;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -52,6 +53,7 @@ public class ConstraintValidationService {
         Map<String, TimeWindow> windowsById = indexTimeWindows(data);
 
         Set<String> seenOrderIds = new HashSet<>();
+        Map<String, VehicleCalendar> calendars = new HashMap<>();
         Set<String> reservedWindowIds = new HashSet<>();
 
         List<Route> routes = plan.getRoutes() != null ? plan.getRoutes() : Collections.emptyList();
@@ -156,12 +158,19 @@ public class ConstraintValidationService {
                                 orderId, vehicleId, windowId, storeId
                         ));
                     } else {
-                        if (vehicle != null && isValidInterval(tw.getStart(), tw.getEnd()) && vehicle.pickupMinutes >
-                            com.delivery.services.scheduling.FleetPlanner.pickupBudget(tw)) {
-                        violations.add(new ConstraintViolation("PICKUP_TOO_LATE", "Подача автомобиля позже окна",
-                                orderId, vehicleId, windowId, storeId));
-                    }
-                    if (tw.getStoreId() != null && storeId != null
+                        if (vehicle != null && isValidInterval(tw.getStart(), tw.getEnd())) {
+                            var calendar = calendars.computeIfAbsent(vehicleId, id -> new VehicleCalendar());
+                            if (!calendar.reserve(LocalTime.parse(tw.getStart().trim()), LocalTime.parse(tw.getEnd().trim()))) {
+                                violations.add(new ConstraintViolation("VEHICLE_WINDOW_OVERLAP",
+                                        "Пересечение временных окон автомобиля " + vehicleId,
+                                        orderId, vehicleId, windowId, storeId));
+                            }
+                            if (vehicle.pickupMinutes > com.delivery.services.scheduling.FleetPlanner.pickupBudget(tw)) {
+                                violations.add(new ConstraintViolation("PICKUP_TOO_LATE", "Подача автомобиля позже окна",
+                                        orderId, vehicleId, windowId, storeId));
+                            }
+                        }
+                        if (tw.getStoreId() != null && storeId != null
                                 && !tw.getStoreId().equals(storeId)) {
                             violations.add(new ConstraintViolation(
                                     "WINDOW_STORE_MISMATCH",
